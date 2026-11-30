@@ -1,7 +1,7 @@
 use bevy::{camera::visibility::NoFrustumCulling, math::FloatPow, prelude::*, time::Stopwatch};
 use std::f32::consts::PI;
 use bevy_asset_loader::prelude::*;
-use crate::{assets::AssetLoadState, constants::*, game_control::{ActiveControl, MovementControl}, game_schedule::GameSchedule, game_state::GameState, helpers::*, interpolation::{PhysicalRotation, PhysicalTranslation}, physics::{Collidable, Collider, ColliderShape, EPSILON_TOLERANCE, FrameMotion, HitResult, SphereSweep, SphereTarget, Velocity}, pitch::PitchConfiguration, player::{Player, PlayerState}, shared::{PitchAreaMask, SoccerCollider}};
+use crate::{assets::AssetLoadState, ball, constants::*, game_control::{ActiveControl, MovementControl}, game_schedule::GameSchedule, game_state::GameState, helpers::*, motion::{PhysicalRotation, PhysicalTranslation, Velocity}, physics::{Collidable, ColliderShape, EPSILON_TOLERANCE, FrameMotion, HitResult, SphereSweep, SphereTarget}, player::{BallInteractionMessage, Player, PlayerState}, shared::{ColliderType, PitchCollisionZone, PitchConfiguration, Restitution, SoccerCollider}};
 
 const BALL_SCALE: f32 = 0.5;
 pub const BALL_RADIUS:f32 = 0.25 * BALL_SCALE;
@@ -9,39 +9,34 @@ pub const BALL_GROUND_LEVEL:f32 = BALL_RADIUS + EPSILON_TOLERANCE ;
 const GRAVITY_DOWN:f32 = 9.8;
 const GRAVITY:Vec3 = Vec3::new(0., -GRAVITY_DOWN, 0.);
 const BALL_RESTITUTION:f32 = 0.8;
-
 //air damping
-const DRAG_COEFFICIENT:f32 = 0.30;
+const DRAG_COEFFICIENT:f32 = 0.3;
 const AIR_DENSITY:f32 = 1.225;
 const BALL_CROSS_SECTION_AREA:f32 = PI * BALL_RADIUS * BALL_RADIUS; //0.038;
 const AIR_DAMPING:f32 = 0.5 * AIR_DENSITY * BALL_CROSS_SECTION_AREA * DRAG_COEFFICIENT;
 
-//ground damping
-//const ROLLING_RESISTANCE:f32 = 0.08;
-const ROLLING_RESISTANCE:f32 = 0.2;
+const ROLLING_RESISTANCE:f32 = 0.4;
 const BALL_MASS:f32 = 0.43;
 //don't need ball mass!
 //const GROUND_DECELERATION:f32 = (BALL_MASS * GRAVITY * ROLLING_RESISTANCE) / BALL_MASS;  
 const GROUND_DECELERATION:f32 = GRAVITY_DOWN * ROLLING_RESISTANCE;  
 
-pub const MAX_DRIBBLE_HEIGHT:f32 = 1.;
-pub const MAX_INTERACTION_DISTANCE:f32 = 2.;
-pub const MAX_INTERACTION_DISTANCE_SQUARED:f32 = MAX_INTERACTION_DISTANCE * MAX_INTERACTION_DISTANCE;
 
-pub const SPEED_MATCH_FACTOR:f32 = 16.0;
-pub const DISTANCE_MATCH_FACTPR:f32 = 150.0;
 
 pub struct BallPlugin;
 impl Plugin for BallPlugin{
 	fn build(&self, app: &mut App) {
 		app
+			.add_message::<BallAdjustMessage>()
 			.configure_loading_state(
 				LoadingStateConfig::new(AssetLoadState::Startup)
 				.load_collection::<BallAssets>(),
 			)
+			.add_message::<PitchSensorMessage>()
 			.add_systems(OnEnter(GameState::Playing), spawn_ball)
-			.add_systems(FixedUpdate, (after_touch, dribble, physics).chain().in_set(GameSchedule::PreMovement))
-			.add_systems(FixedUpdate, (do_movement, do_rotation).chain().in_set(GameSchedule::Movement))
+			.add_systems(FixedUpdate, (after_touch, physics).chain().in_set(GameSchedule::PreMovement))
+			.add_systems(FixedUpdate, (apply_velocity_changes, do_movement, do_rotation).chain().in_set(GameSchedule::Movement))
+
 
 
 			//.add_systems(Update, (debug_ball_position).run_if(on_timer(Duration::from_secs_f32(0.5))))
@@ -49,6 +44,13 @@ impl Plugin for BallPlugin{
 		//	.add_systems(FixedUpdate, (decide_influence, update_ball).chain().in_set(GameSchedule::MoveBall))
 			;
 	}
+}
+
+#[derive(Message, Debug, Default)]
+pub struct BallAdjustMessage{
+	pub absolute:bool,
+	pub velocity:Vec3,
+	pub after_touch:Option<Entity>,
 }
 
 #[derive(AssetCollection, Resource)]
@@ -74,6 +76,11 @@ pub struct Rotation{
 	speed:f32,
 }
 
+#[derive(Message)]
+pub struct PitchSensorMessage{
+	pub entity:Entity, 
+	pub location:Vec3,
+}
 
 /*
 fn debug_ball_position(
@@ -96,21 +103,27 @@ fn spawn_ball(
 		Ball{
 			possession: None,
 		},
-		SoccerCollider{ 
-			shape: ColliderShape::Sphere( SphereTarget{ radius: BALL_RADIUS }),
-			restitution:BALL_RESTITUTION,
-			filter: PitchAreaMask::ANY,
-		},
+		SoccerCollider,
+		ColliderShape::Sphere( SphereTarget{ radius: BALL_RADIUS }),
+		Restitution(BALL_RESTITUTION),
+		PitchCollisionZone::ANY,
 		Velocity{ direction: Dir3::X, speed:7.4 },
 		PhysicalTranslation(Vec3::new(-30.,10. ,0.)),
 		PhysicalRotation(Quat::IDENTITY),
 		Rotation { axis: Vec3::X, speed: 0. },
 		NoFrustumCulling,
 		MovementControl{ direction: Vec2::ZERO, kick:false, kick_timer:Stopwatch::new() },
-	));
+	)).observe(add_aftertouch);
 }
 
-
+fn add_aftertouch(
+	event:On<Add<AfterTouch>>,
+	mut ball_query:Query<&mut MovementControl>
+){
+	if let Ok(mut movement) = ball_query.get_mut(event.entity){
+		movement.direction = Vec2::ZERO;
+	}
+}
 
 #[derive(Debug, Copy, Clone)]
 struct ControlCandidate{
@@ -120,6 +133,33 @@ struct ControlCandidate{
 	velocity:Velocity,
 }
 
+fn apply_velocity_changes(
+	mut commands:Commands,
+	mut message_reader:MessageReader<BallAdjustMessage>,
+	ball:Single<(Entity, &mut Velocity), With<Ball>>,
+){
+	if message_reader.is_empty() { return; }
+
+	let (ball_entity, mut ball_velocity) = ball.into_inner();
+	let mut velocity = ball_velocity.to_vec3();
+	for message in message_reader.read(){
+		if message.absolute {
+			velocity = message.velocity;
+			if let Some(after_touch_controller) = message.after_touch{
+				commands.entity(ball_entity).insert((
+					ActiveControl{ team:after_touch_controller },
+					AfterTouch(Timer::from_seconds(0.5, TimerMode::Once))
+				));
+			}
+			break;
+		} 
+		else {
+			velocity += message.velocity;		
+		}
+	}
+	message_reader.clear();
+	*ball_velocity = Velocity::from_vec3(velocity).unwrap_or(Velocity::ZERO);
+}
 
 fn after_touch(
 	mut commands:Commands,
@@ -141,54 +181,6 @@ fn after_touch(
 	}
 }
 
-fn dribble(
-	ball:Single<(&mut Ball, &mut Velocity, &PhysicalTranslation)>,
-	players:Query<(&PhysicalTranslation, &PhysicalRotation, &Velocity, Entity, &PlayerState), (With<Player>, Without<Ball>)>,
-	mut gizmos: Gizmos,
-	time:Res<Time<Fixed>>,
-){
-	let (mut ball, mut ball_velocity,  ball_translation) = ball.into_inner();
-	if ball_translation.0.y > MAX_DRIBBLE_HEIGHT{ return; } //no dribbling high balls!
-	let mut closest:Option<ControlCandidate> = None;
-	
-	//find who controls the ball...
-	for (translation, rotation, velocity, entity, state) in players{
-		
-		match state{
-				PlayerState::None => (),
-				PlayerState::KickWindup(_) => (),
-				PlayerState::KickRecover(_) => continue,
-				PlayerState::Slide(_) => continue,
-				PlayerState::SlideRecover(_) => continue,
-		};
-
-		let Some(to_control_point) = to_nearest_control_point(ball_translation.0, translation.0, rotation.0) else{
-			continue;
-		};
-		gizmos.arrow(ball_translation.0, ball_translation.0 - to_control_point, bevy::color::palettes::css::RED);
-
-		let dist_squared = to_control_point.length_squared();
-		if dist_squared < PLAYER_MAX_CONTROL_DISTANCE * PLAYER_MAX_CONTROL_DISTANCE
-			&& (closest.is_none() || closest.unwrap().dist_squared > dist_squared){ 
-				closest = Some(ControlCandidate { dist_squared, entity, to_control_point, velocity:*velocity });
-			}
-	}
-
-	if let Some(candidate) = closest{
-		ball.possession = Some(candidate.entity);
-		let mut ball_vec = ball_velocity.to_vec3();
-		let vel_diff = candidate.velocity.to_vec3() - ball_vec;
-		let control_force = -candidate.to_control_point * DISTANCE_MATCH_FACTPR;
-		let speed_match_force = vel_diff * SPEED_MATCH_FACTOR;
-		let combined_force = control_force + speed_match_force;
-		ball_vec += time.delta_secs() * combined_force;
-
-		//update ball velocity
-		*ball_velocity = Velocity::from_vec3(ball_vec).unwrap_or(Velocity::ZERO);
-		//candidate.to_control_point
-		gizmos.arrow(ball_translation.0, ball_translation.0 + vel_diff, bevy::color::palettes::css::BLUE);
-	};
-}
 
 
 fn physics(
@@ -246,61 +238,50 @@ fn do_rotation(
 fn do_movement(
 	mut commands:Commands,
 	ball:Single<(Entity, &mut PhysicalTranslation, &mut Velocity, &Ball)>,
-	colliders:Query<(Entity, &SoccerCollider, &PhysicalTranslation, Option<&Velocity>, &Name), Without<Ball>>,
+	colliders:Query<(Entity, &ColliderShape, &ColliderType, &PitchCollisionZone, &Restitution, &PhysicalTranslation, Option<&Velocity>, &Name), (With<SoccerCollider>, Without<Ball>)>,
+	//collider_type_query:Query<&ColliderType>,
 	time:Res<Time<Fixed>>,
 	pitch_config:Res<PitchConfiguration>,
+	mut pitch_sensor_writer:MessageWriter<PitchSensorMessage>,
+	mut ball_interaction_writer:MessageWriter<BallInteractionMessage>,
 ){
 	let (ball_entity, mut translation, mut ball_velocity, ball) = ball.into_inner();
-	let ball_translation = translation.0;
-	let mut ball_movement =  ball_velocity.as_frame_motion(ball_translation, 0., time.delta_secs());
+	//let ball_translation = translation.0;
+	let low_speed = ball_velocity.speed < PASS_SPEED && translation.0.y < MAX_DRIBBLE_HEIGHT;
+	let mut ball_movement =  ball_velocity.as_frame_motion(translation.0, 0., time.delta_secs());
 	let mut time_offset = 0.;
 	let mut collision_count:usize = 0;
 	let mut delta = time.delta_secs();
 
+	let mut sensors_collided:Vec<Entity> = vec![];
 	while delta > 0. && collision_count < 3 {
-		let mut filter = PitchAreaMask::ANY; 
-		//decide pitch position
-		//end zone?
-		if ball_movement.origin.z.abs() > pitch_config.half_length *0.75{
-			filter = filter.combine(
-				if ball_movement.origin.z.signum() == 1.0 {
-				 	PitchAreaMask::SOUTH 
-				} else { 
-					PitchAreaMask::NORTH
-				});
-			//out of play?
-			if ball_movement.origin.z.abs() > pitch_config.half_length{
-				//in goal???
-				filter = filter.combine(
-					if ball_movement.origin.x.abs() < pitch_config.half_goal_width 
-					&& ball_movement.origin.y < pitch_config.goal_height 
-					&& ball_movement.origin.z.abs() < pitch_config.half_length + pitch_config.goal_depth{
-						PitchAreaMask::INSIDE_GOAL
-					}
-					else{
-						PitchAreaMask::OUTSIDE_GOAL
-					}
-				);
-			}
-		}
-
+		let  area_filter = pitch_config.get_pitch_collision_zone(ball_movement.origin);
 		let sphere_sweep = SphereSweep{ 
-			start: ball_translation, 
+			start: translation.0, 
 			movement: ball_movement,
 			radius: BALL_RADIUS,
 		};
 		let mut nearest:Option<HitResult> = None;
 		let mut target_velocity = Vec3::ZERO;
-		let mut restitution = 0.;
+		let mut nearest_restitution = 0.;
+		let mut nearest_type = ColliderType::None;
+		
 
 		//info!("pitch_mask {:?}", filter);
 
-		for (entity, collider, translation, velocity, name) in colliders{
-			if ball.possession == Some(entity){ continue; }
-
+		for (entity, shape, collider_type, pitch_area, restitution, translation, velocity, name) in colliders{
+			if ball.possession == Some(entity) ||
+				sensors_collided.contains(&entity){ continue; }
+			
 			//info!("collision test {}", name);
-			if !filter.contains(collider.filter) { 
+			if !area_filter.contains(*pitch_area) { 
 			 	continue; 
+			}
+
+			//dont rebound off players if we're going a reasonalbe speed
+			//FIXME: Players that are stunned or on the floor should still cause collisions
+			if low_speed && *collider_type == ColliderType::Player{
+				continue;
 			}
 
 			let target_movement = match velocity{
@@ -308,13 +289,15 @@ fn do_movement(
 				None => FrameMotion{ origin: translation.0, direction: Dir3::Y, distance: 0. }
 			};
  
-			if collider.broad_phase(&target_movement, &sphere_sweep)
-				&& let Some(hit) = collider.narrow_phase( &target_movement, entity, &sphere_sweep){
-
-			info!("collided with {}", name);
+			if shape.broad_phase(&target_movement, &sphere_sweep)
+				&& let Some(hit) = shape.narrow_phase( &target_movement, entity, &sphere_sweep){
+				
+				
+			info!("Collision {}", name);
 				if nearest.is_none() || hit.time < nearest.unwrap().time{
 					nearest = Some(hit);
-					restitution = collider.restitution;
+					nearest_restitution = restitution.0;
+					nearest_type = *collider_type;
 					target_velocity = match velocity {
 						Some(velocity) => velocity.to_vec3(),
 						None =>  Vec3::ZERO,
@@ -326,24 +309,49 @@ fn do_movement(
 			collision_count += 1;
 			//collision!
 			if collision_count > 1{
-			info!("Collision count {}", collision_count);
+				info!("Collision count {}", collision_count);
 			}
 			let time_since_last = delta * collision.time;
 			delta -= time_since_last;
 			time_offset += time_since_last;
-			let collision_point_shifted = collision.point + collision.normal * EPSILON_TOLERANCE;
 
-			translation.0  = collision_point_shifted;
-	
-			let ball_v = ball_velocity.to_vec3();
-			let approach_v = ball_v - target_velocity;
-			let normal_vec:Vec3 = collision.normal.into();
-			let approach_speed = approach_v.dot(normal_vec).min(0.);
-				
-			let next_ball_vel = ball_v - (1.0 + restitution) * approach_speed * normal_vec;
-			//info!("bounce! {}", restitution);
-			*ball_velocity = Velocity::from_vec3(next_ball_vel).unwrap_or(Velocity::ZERO);
-			ball_movement = ball_velocity.as_frame_motion(collision_point_shifted, 0., delta);
+			let collision_adjustment = collision.normal * EPSILON_TOLERANCE;
+
+			//let collision_point_shifted = collision.point + collision.normal * EPSILON_TOLERANCE;
+			let bounce = {
+				//if let Ok(collider_type) = collider_type_query.get(collision.entity){
+					match nearest_type{
+						ColliderType::Tackle(connected) => {
+							if !connected{
+								translation.0 = collision.point + collision_adjustment;
+								ball_interaction_writer.write(BallInteractionMessage{ entity:collision.entity });
+								return;
+							}
+							true
+						}
+						ColliderType::Sensor => {
+							//add to sensors already hit so we dont retrigger the same one this frame
+							sensors_collided.push(collision.entity);
+							//translate to the snesor collision location minus a bit to get inside it and avoid a retrigger
+							translation.0 = collision.point - collision_adjustment;
+							pitch_sensor_writer.write(PitchSensorMessage { entity: collision.entity, location: collision.point });
+							false
+						}
+						ColliderType::None => true,
+						ColliderType::Player => true,
+					}
+			
+			};
+			if bounce{
+				translation.0 = collision.point + collision_adjustment;
+				let ball_v = ball_velocity.to_vec3();
+				let approach_v = ball_v - target_velocity;
+				let normal_vec:Vec3 = collision.normal.into();
+				let approach_speed = approach_v.dot(normal_vec).min(0.);
+				let next_ball_vel = ball_v - (1.0 + nearest_restitution) * approach_speed * normal_vec;
+				*ball_velocity = Velocity::from_vec3(next_ball_vel).unwrap_or(Velocity::ZERO);
+			}
+			ball_movement = ball_velocity.as_frame_motion(translation.0, 0., delta);
 		}
 		else{
 			translation.0 = ball_movement.final_position();
@@ -355,7 +363,3 @@ fn do_movement(
 	}
 	ball_velocity.direction = ball_movement.direction;
 }
-
-
-
-

@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::{ball::Ball, game_state::GameState, interpolation::PhysicalTranslation, physics::Velocity, pitch::PitchConfiguration, team::{Team, TeamMember}};
+use crate::{ball::{Ball, PitchSensorMessage}, constants::OPTIMAL_CONTROL_DISTANCE, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::PlayerState, shared::PitchConfiguration, team::{Team, TeamMember}};
  
 pub struct MatchStatePlugin;
 
@@ -8,10 +8,41 @@ impl Plugin for MatchStatePlugin{
 	fn build(&self, app: &mut App) {
 		app
 			.init_resource::<MatchState>()
+			.init_resource::<BallPressure>()
 			.add_systems(OnEnter(GameState::Playing), init_match_state)
-			.add_systems(FixedPreUpdate, update_match_state)
+			.add_systems(FixedPreUpdate, (update_match_state, calculate_ball_pressure).chain())
+			.add_systems(FixedUpdate, handle_pitch_sensors)
 		;
 	}
+}
+
+
+fn handle_pitch_sensors(
+	mut pitch_sensor_reader:MessageReader<PitchSensorMessage>,
+	pitch_config:Res<PitchConfiguration>,
+	sensor_query:Query<&SensorType>,
+){
+	for sensor_message in pitch_sensor_reader.read(){
+		let Ok(sensor_type) = sensor_query.get(sensor_message.entity) else { continue; };
+		match sensor_type{
+			SensorType::Side => { 
+				info!("Throw in!"); 
+			}
+			SensorType::End =>  {
+				let loc = sensor_message.location;
+
+				if loc.x.abs() < pitch_config.half_goal_width && loc.y < pitch_config.goal_height{
+					info!("GOOOOOOAAAAALLLL!!!!");
+				}
+				else{
+					info!("Corner / goal kick");
+				}
+			}
+		}
+		
+	}
+
+
 }
 
 
@@ -35,7 +66,7 @@ fn update_match_state(
 	time:Res<Time>,
 	ball:Single<(&Ball, &Velocity, &PhysicalTranslation)>,
 	player_team_query:Query<&TeamMember>,
-	players:Query<(Entity, &PhysicalTranslation, &Velocity, &TeamMember)>
+	players:Query<(Entity, &PhysicalTranslation, &PhysicalRotation, &Velocity, &TeamMember, &PlayerState)>
 ){
 	match_state.match_time.tick(time.delta());
 	let (ball, ball_velocity,  ball_translation) = ball.into_inner();
@@ -48,8 +79,15 @@ fn update_match_state(
 	match_state.north_team.clear();
 	match_state.south_team.clear();
 
-	for (entity, translation, velocity, team) in players{
-		let snapshot = PlayerSnapshot{ entity, translation:translation.0, velocity: velocity.to_vec3() };
+	for (entity, translation, rotation, velocity, team, player_state) in players{
+		let snapshot = PlayerSnapshot{ 
+			entity, 
+			translation:translation.0, 
+			velocity: velocity.to_vec3(), 
+			can_attack: player_state.can_attack(), 
+			can_dribble: player_state.can_dribble(),
+    	rotation:rotation.0,	
+		};
 		if match_state.top_team == Some(team.0){
 			match_state.north_team.push(snapshot);
 		}
@@ -57,21 +95,46 @@ fn update_match_state(
 			match_state.south_team.push(snapshot);
 		}
 	}
+}
 
+fn calculate_ball_pressure(
+	match_state: Res<MatchState>,
+	mut ball_pressure: ResMut<BallPressure>,
+){
+	ball_pressure.north = calculate_team_pressure(&match_state.north_team, match_state.ball_location, match_state.ball_velocity);
+	ball_pressure.south = calculate_team_pressure(&match_state.south_team, match_state.ball_location, match_state.ball_velocity);
+	//info!("ball pressure: north: {} south: {}", ball_pressure.north, ball_pressure.south);
+}
 
-	/*
-	match_state.posession = match ball.possession{
-			Some(player_entity) => { 
-				if let Ok(team) = player_team_query.get(player_entity) { 
-					Some(team.0) 
-				} 
-				else { 
-					None 
-				}
-			}
-			None => None,
-	};
-	 */
+const MAX_PRESURE_DISTANCE:f32 = 3.0;
+const STANDING_ATTACK_VELOCITY:f32 = 1.5;
+//opposition players who can reach the ball in this time trigger maxmimum pressure
+const PANIC_TIME:f32 = 0.6;
+
+fn calculate_team_pressure(team:&[PlayerSnapshot], ball_location: Vec3, ball_velocity: Vec3) -> f32 {
+	//chillness is 1 to start
+	let mut chillness:f32 = 1.;
+	for player in team.iter(){
+		//players on the floor cannot impart pressure!
+		if !player.can_attack{ continue; }
+		let diff = ball_location - player.translation;
+		let dist_sq = diff.length_squared();
+		if dist_sq < MAX_PRESURE_DISTANCE * MAX_PRESURE_DISTANCE && dist_sq  > EPSILON_TOLERANCE{
+			let (normal, dist) = diff.normalize_and_length();
+			let vel_diff = player.velocity - ball_velocity;
+			//standing attack velocity is a threat posed by immobile opposition players otherwie it'd be zero
+			let approach_speed = vel_diff.dot(normal).max(0.) + STANDING_ATTACK_VELOCITY;
+			let time_to_intercept = dist / approach_speed;
+			//calculate raw panic
+			let panic_raw = (1. - (time_to_intercept / PANIC_TIME));
+			//smoooth
+			let panic_smooth = panic_raw.smoothstep(0., 1.);
+			//and then affect the chill
+			chillness *= 1. - panic_smooth;
+		}
+	}
+	//pressure is chillness inverted
+	1. - chillness
 }
 
 
@@ -88,9 +151,18 @@ pub struct MatchState{
 	pub south_team:Vec<PlayerSnapshot>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PlayerSnapshot{
 	pub entity:Entity,
 	pub translation:Vec3,
+	pub rotation:Quat,
 	pub velocity:Vec3,
+	pub can_attack:bool,
+	pub can_dribble:bool,
+}
+
+#[derive(Resource, Debug, Default)]
+pub struct BallPressure{
+	pub north:f32,
+	pub south:f32,
 }

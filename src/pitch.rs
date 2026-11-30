@@ -1,15 +1,15 @@
 use std::f32::consts::PI;
 
-use bevy::{asset::RenderAssetUsages, color::palettes::css::{RED, WHITE, YELLOW}, gltf::GltfMesh, light::NotShadowCaster, math::VectorSpace, mesh::Indices, prelude::*, };
+use bevy::{asset::RenderAssetUsages, color::palettes::css::{RED, WHITE, YELLOW}, gltf::GltfMesh, light::NotShadowCaster, mesh::Indices, prelude::*, };
 use bevy_asset_loader::prelude::*;
 
-use crate::{assets::AssetLoadState, game_state::GameState, get_gltf_primative, interpolation::{PhysicalTranslation, Static}, kit::{KitColour, KitConfiguration, KitGenerator, KitPattern}, physics::{Collider, ColliderFilter, ColliderShape, CylinderTarget, PlaneTarget}, shared::{PitchAreaMask, SoccerCollider}};
+use crate::{assets::AssetLoadState, ball::BALL_RADIUS, game_state::GameState, get_gltf_primative, kit::{KitColour, KitConfiguration, KitGenerator, KitPattern}, motion::{PhysicalTranslation, Static}, physics::{ColliderShape, CylinderTarget, PlaneTarget}, shared::{ColliderType, PitchCollisionZone, PitchConfiguration, Restitution, SoccerCollider}};
 
 const LINE_FLOAT_HEIGHT: f32 = 0.05;
 const PITCH_RESTITUTION:f32 = 0.65;
 const WALL_RESTITUTION:f32 = 0.9;
 const POLE_RESTITUTION:f32 = 0.9;
-const NET_RESTITUTION:f32 = 0.1;
+const NET_RESTITUTION:f32 = 0.02;
 const GOAL_BACK_ANGLE:f32 = PI * (1. / 3.); //maybe
 pub struct PitchPlugin;
 impl Plugin for PitchPlugin{
@@ -25,10 +25,11 @@ impl Plugin for PitchPlugin{
 				.load_collection::<PitchAssets>(),
 			)			
 			.add_systems(OnEnter(GameState::Initialize), (modify_materials, init_pitch_models))
-			.add_systems(OnEnter(GameState::Playing), (spawn_pitch));
+			.add_systems(OnEnter(GameState::Playing), spawn_pitch);
 
 	}
 }
+
 
 #[derive(AssetCollection, Resource, Clone)]
 pub struct PitchAssets {
@@ -276,240 +277,81 @@ fn modify_materials(
 fn pitch_side_colliders(
 	pitch_config:PitchConfiguration,
 	end:f32,
-	end_filter:PitchAreaMask,
+	end_filter:PitchCollisionZone,
 ) -> impl SceneList{
 	let pole_radius = pitch_config.pole_radius;
 	let goal_height = pitch_config.goal_height;
 	let goal_width = pitch_config.half_goal_width * 2.0;
 	let half_goal = pitch_config.half_goal_width;
-	let outside_filter = PitchAreaMask::OUTSIDE_GOAL.combine(end_filter);
-	let inside_filter = PitchAreaMask::INSIDE_GOAL.combine(end_filter);
+	let outside_filter = PitchCollisionZone::OUTSIDE_GOAL.combine(end_filter);
+	let inside_filter = PitchCollisionZone::INSIDE_GOAL.combine(end_filter);
 	
-	let goal_back = Dir3::from_xyz(0., -GOAL_BACK_ANGLE.cos() , GOAL_BACK_ANGLE.sin() * end * -1.)
+	let goal_back = Dir3::from_xyz(0., -GOAL_BACK_ANGLE.cos() , -GOAL_BACK_ANGLE.sin() * end)
 		.expect("Invalid goal back angle");
 
 
 	info!("inside_filter: {}", inside_filter.0);
 	bsn_list!{
 		#Right_Post
-		SoccerCollider{ 
-			shape: ColliderShape::Cylinder(
-				CylinderTarget { 
-					direction: Dir3::Y,
-					radius: pole_radius, 
-					length: goal_height, 
-				}
-			)
-			restitution: POLE_RESTITUTION,
-			filter: end_filter,
-		}
-		PhysicalTranslation(Vec3::new(pitch_config.half_goal_width, 0., (end * pitch_config.half_length)))
+		SoccerCollider
+		ColliderShape::Cylinder(
+			CylinderTarget { 
+				direction: Dir3::Y,
+				radius: pole_radius, 
+				length: goal_height, 
+			})
+		Restitution(POLE_RESTITUTION)
+		end_filter
+		PhysicalTranslation(Vec3::new(pitch_config.half_goal_width, 0., end * pitch_config.half_length))
 		Static
 		--
 		#Left_Post
-		SoccerCollider{ 
-			shape: ColliderShape::Cylinder(CylinderTarget { 
+		SoccerCollider
+		ColliderShape::Cylinder(
+			CylinderTarget { 
 				direction: Dir3::Y, 
 				radius: pole_radius, 
 				length: goal_height,
-			}),
-			restitution: POLE_RESTITUTION,
-			filter: end_filter,
-		}
+			})
+		Restitution(POLE_RESTITUTION)
+		end_filter
 		Static
 		PhysicalTranslation(Vec3::new(-pitch_config.half_goal_width, 0., end * pitch_config.half_length))
 		--
 		#Top_Bar
-		SoccerCollider{ 
-			shape: ColliderShape::Cylinder(CylinderTarget { 
+		SoccerCollider
+		ColliderShape::Cylinder(
+			CylinderTarget { 
 				direction: Dir3::X, 
 				radius: pole_radius,
-			 	length: goal_width }),
-			restitution: POLE_RESTITUTION,
-			filter: end_filter,
-		}
+				length: goal_width,
+			})
+		Restitution(POLE_RESTITUTION)
+		end_filter
 		Static
 		PhysicalTranslation(Vec3::new(-half_goal, pitch_config.goal_height, end * pitch_config.half_length))
 		--
 		#Goal_Back
-		SoccerCollider{
-			shape: ColliderShape::Plane(PlaneTarget { normal: goal_back }),
-			restitution: NET_RESTITUTION,
-			filter: inside_filter,
-		}
+		SoccerCollider
+		ColliderShape::Plane(PlaneTarget { normal: goal_back })
+		Restitution(NET_RESTITUTION)
+		inside_filter
 		Static
 		PhysicalTranslation(Vec3::new(0.,0., end * (pitch_config.half_length + pitch_config.goal_depth)))
 		--
 		#Outside_Goal_Top
-		SoccerCollider{ 
-			shape: ColliderShape::Cylinder(CylinderTarget { 
-				direction: Dir3::X, 
-				radius: goal_height,
-			 	length: goal_width }),
-			restitution: NET_RESTITUTION,
-			filter: outside_filter,			
-		}
+		SoccerCollider
+		ColliderShape::Cylinder(CylinderTarget { 
+			direction: Dir3::X, 
+			radius: goal_height,
+			length: goal_width })
+		Restitution( NET_RESTITUTION)
+		outside_filter
 		PhysicalTranslation(Vec3::new(-half_goal,0., end * pitch_config.half_length))
 	}
 }
-/*
-fn spawn_pitch_colliders(
-	mut commands:Commands,
-	pitch_config:Res<PitchConfiguration>,
-){	
-	let half_pitch_length = pitch_config.half_length;
-	let half_total_width = pitch_config.half_width + pitch_config.border;
-	let half_total_length = half_pitch_length + pitch_config.border;
-	let half_goal = pitch_config.half_goal_width;
 
-	commands.spawn((
-		Name::new("Ground"),
-		Collider{ 
-			shape: crate::physics::ColliderShape::Plane(PlaneTarget{ normal:Dir3::Y,  }),
-			restitution: PITCH_RESTITUTION,
-			filter: PitchAreaMask::ANY,
-		},
-		Static,
-		//Transform::from_xyz(0.,0.,0.),
-		PhysicalTranslation(Vec3::ZERO),
-		children![
-			//4 walls
-			(
-				Name::new("left wall"),
-				SoccerCollider{ 
-					shape: crate::physics::ColliderShape::Plane(PlaneTarget { normal: Dir3::X }),
-					restitution: WALL_RESTITUTION,
-					filter: PitchAreaMask::ANY,
-				},
-				PhysicalTranslation(Vec3::new(-half_total_width, 0., 0.)),
-				Static,
-			),
-			(
-				Name::new("right wall"),
-				SoccerCollider{ 
-					shape: crate::physics::ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X }),
-					restitution: WALL_RESTITUTION,
-					filter: PitchAreaMask::ANY,
-				},
-				PhysicalTranslation(Vec3::new(half_total_width, 0., 0.)),
-				Static,
-			),
-			(
-				Name::new("far wall"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Plane(PlaneTarget { normal: Dir3::Z }),
-					restitution: WALL_RESTITUTION,
-					filter: PitchAreaMask::NORTH_GOAL_OUTSIDE,
-				},
-				PhysicalTranslation(Vec3::new(0., 0., -half_total_length)),
-				Static,
-			),
-			(
-				Name::new("near wall"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_Z }),
-					restitution: WALL_RESTITUTION,
-					filter: PitchAreaMask::SOUTH_GOAL_OUTSIDE,
-				},
-				PhysicalTranslation(Vec3::new(0., 0., half_total_length)),
-				Static,
-			),
-			//bottom goal
-			(
-				Name::new("near right post"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Cylinder(CylinderTarget { direction: Dir3::Y, radius: pitch_config.pole_radius, length: pitch_config.goal_height }),
-					restitution: POLE_RESTITUTION,
-					filter: PitchAreaMask::SOUTH,
-				},
-				PhysicalTranslation(Vec3::new(half_goal, 0., half_pitch_length)),
-				Static,
-			),
-			(
-				Name::new("near left post"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Cylinder(CylinderTarget { direction: Dir3::Y, radius: pitch_config.pole_radius, length: pitch_config.goal_height }),
-					restitution: POLE_RESTITUTION,
-					filter: PitchAreaMask::SOUTH,
-				},
-				Static,
-				PhysicalTranslation(Vec3::new(-half_goal, 0., half_pitch_length)),
-			),
-			(
-				Name::new("near top bar"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Cylinder(CylinderTarget { direction: Dir3::X, radius: pitch_config.pole_radius, length: pitch_config.half_goal_width }),
-					restitution: POLE_RESTITUTION,
-					filter: PitchAreaMask::SOUTH,
-				},
-				Static,
-				PhysicalTranslation(Vec3::new(-half_goal, pitch_config.goal_height, half_pitch_length)),
-			),
-			(
-				Name::new("near goal back"),
-				Collider{
-					shape: crate::physics::ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_Z }),
-					restitution: NET_RESTITUTION,
-					filter: PitchAreaMask::SOUTH_GOAL_INSIDE,
-				},
-				Static,
-				PhysicalTranslation(Vec3::new(0.,0., half_pitch_length + pitch_config.goal_depth)),
-			),
-			(
-				Name::new("near goal left"),
-				Collider{
-					shape: crate::physics::ColliderShape::Plane(PlaneTarget { normal: Dir3::X}),
-					restitution: NET_RESTITUTION,
-					filter: PitchAreaMask::SOUTH_GOAL_INSIDE,
-				},
-				Static,
-				PhysicalTranslation(Vec3::new(-pitch_config.half_goal_width,0., 0.)),
-			),
-			(
-				Name::new("near goal right"),
-				Collider{
-					shape: crate::physics::ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X}),
-					restitution: NET_RESTITUTION,
-					filter: PitchAreaMask::SOUTH_GOAL_INSIDE,
-				},
-				Static,
-				PhysicalTranslation(Vec3::new(pitch_config.half_goal_width,0., 0.)),
-			),
-			//top goal
-			(
-				Name::new("far left post"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Cylinder(CylinderTarget { direction: Dir3::Y, radius: pitch_config.pole_radius, length: pitch_config.goal_height }),
-					restitution: POLE_RESTITUTION,
-					filter: PitchAreaMask::NORTH,
-				},
-				Static,
-				PhysicalTranslation(Vec3::new(half_goal, 0., -half_pitch_length))
-			),
-			(
-				Name::new("far right post"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Cylinder(CylinderTarget { direction: Dir3::Y, radius: pitch_config.pole_radius, length: pitch_config.goal_height }),
-					restitution: POLE_RESTITUTION,
-					filter: PitchAreaMask::NORTH,
-				},
-				PhysicalTranslation(Vec3::new(-half_goal, 0., -half_pitch_length)),
-			),
-			(
-				Name::new("far top bar"),
-				Collider{ 
-					shape: crate::physics::ColliderShape::Cylinder(CylinderTarget { direction: Dir3::X, radius: pitch_config.pole_radius, length: pitch_config.half_goal_width }),
-					restitution: POLE_RESTITUTION,
-					filter: PitchAreaMask::NORTH,
-				},
-				Static,
-				PhysicalTranslation(Vec3::new(-half_goal, pitch_config.goal_height, -half_pitch_length)),
-			),
 
-		],
-	));
-}
- */
 fn flag_model(
 	pitch_models:PitchModels,
 	flag_material:Handle<StandardMaterial>,
@@ -684,104 +526,138 @@ fn build_pitch(
 			Transform::from_rotation(Quat::from_axis_angle(Vec3::Y, PI))		
 			--
 			#Ground_Collider
-			SoccerCollider{ 
-				shape: ColliderShape::Plane(PlaneTarget{ normal:Dir3::Y }),
-				restitution: PITCH_RESTITUTION,
-				filter: PitchAreaMask::ANY,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget{ normal:Dir3::Y })
+			Restitution(PITCH_RESTITUTION)
+			PitchCollisionZone::ANY
 			Transform::from_translation(Vec3::ZERO)
 			Static
 			PhysicalTranslation(Vec3::ZERO)
 			--
 			#Left_Wall
-			SoccerCollider{ 
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X }),
-				restitution: WALL_RESTITUTION,
-				filter: PitchAreaMask::ANY,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X })
+			Restitution(WALL_RESTITUTION)
+			PitchCollisionZone::ANY
 			Static
 			PhysicalTranslation(Vec3::new(half_total_width, 0., 0.))
 			--		
 			#Right_Wall
-			SoccerCollider{ 
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::X }),
-				restitution: WALL_RESTITUTION,
-				filter: PitchAreaMask::ANY,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::X })
+			Restitution(WALL_RESTITUTION)
+			PitchCollisionZone::ANY
 			Static
 			PhysicalTranslation(Vec3::new(-half_total_width, 0., 0.))
 			--
 			#North_Wall
-			SoccerCollider{ 
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::Z }),
-				restitution: WALL_RESTITUTION,
-				filter: PitchAreaMask::NORTH_OUTSIDE_GOAL,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::Z })
+			Restitution(WALL_RESTITUTION)
+			PitchCollisionZone::NORTH_OUTSIDE_GOAL
 			PhysicalTranslation(Vec3::new(0., 0., -half_total_length))
 			Static
 			--
 			#South_Wall
-			SoccerCollider{ 
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_Z }),
-				restitution: WALL_RESTITUTION,
-				filter: PitchAreaMask::SOUTH_OUTSIDE_GOAL,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_Z })
+			Restitution(WALL_RESTITUTION)
+			PitchCollisionZone::SOUTH_OUTSIDE_GOAL
 			PhysicalTranslation(Vec3::new(0., 0., half_total_length))
 			Static
 			--
 			#Inside_Goal_Left
-			SoccerCollider{
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::X}),
-				restitution: NET_RESTITUTION,
-				filter: PitchAreaMask::INSIDE_GOAL,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::X})
+			Restitution(WALL_RESTITUTION)
+			PitchCollisionZone::INSIDE_GOAL
 			Static
 			PhysicalTranslation(Vec3::new(-pitch_config.half_goal_width,0., 0.))
 			--
 			#Inside_Goal_Right
-			SoccerCollider{
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X}),
-				restitution: NET_RESTITUTION,
-				filter: PitchAreaMask::INSIDE_GOAL,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X})
+			Restitution(NET_RESTITUTION)
+			PitchCollisionZone::INSIDE_GOAL
 			Static
 			PhysicalTranslation(Vec3::new(pitch_config.half_goal_width,0., 0.))
 			--
 			#Outside_Goal_Left
-			SoccerCollider{
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X}),
-				restitution: NET_RESTITUTION,
-				filter: PitchAreaMask::OUTSIDE_GOAL,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_X})
+			Restitution(NET_RESTITUTION)
+			PitchCollisionZone::OUTSIDE_GOAL
 			Static
 			PhysicalTranslation(Vec3::new(-pitch_config.half_goal_width,0., 0.))
 			--
 			#Outside_Goal_Right
-			SoccerCollider{
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::X}),
-				restitution: NET_RESTITUTION,
-				filter: PitchAreaMask::OUTSIDE_GOAL,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::X})
+			Restitution(NET_RESTITUTION)
+			PitchCollisionZone::OUTSIDE_GOAL
 			Static
 			PhysicalTranslation(Vec3::new(pitch_config.half_goal_width,0., 0.))
 
 			--
 			#Goal_Top
-			SoccerCollider{
-				shape: ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_Y }),
-				restitution: NET_RESTITUTION,
-				filter: PitchAreaMask::INSIDE_GOAL,
-			}
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal: Dir3::NEG_Y })
+			Restitution(NET_RESTITUTION)
+			PitchCollisionZone::INSIDE_GOAL
 			Static
 			PhysicalTranslation(Vec3::new(0.,pitch_config.goal_height,0.))
 			--
-			{ pitch_side_colliders(pitch_config.clone(), 1., PitchAreaMask::SOUTH) }	
+			#South_Goal_Sensor
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal:  Dir3::NEG_Z })
+			PitchCollisionZone::SOUTH
+			ColliderType::Sensor
+			Static
+			PhysicalTranslation(Vec3::new(0.,0.,pitch_config.half_length + BALL_RADIUS + pitch_config.line_width))
+			SensorType::End
+			--			
+			#North_Goal_Sensor
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal:  Dir3::Z })
+			PitchCollisionZone::NORTH
+			ColliderType::Sensor
+			Static
+			SensorType::End
+			PhysicalTranslation(Vec3::new(0.,0.,-pitch_config.half_length - BALL_RADIUS - pitch_config.line_width))
+			--			
+			#East_Side_Sensor
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal:  Dir3::NEG_X })
+			PitchCollisionZone::ANY
+			ColliderType::Sensor
+			Static
+			SensorType::Side
+			PhysicalTranslation(Vec3::new(pitch_config.half_width + BALL_RADIUS + pitch_config.line_width,0.,0.))
+			--			
+			#West_Side_Sensor
+			SoccerCollider
+			ColliderShape::Plane(PlaneTarget { normal:  Dir3::X })
+			PitchCollisionZone::ANY
+			ColliderType::Sensor
+			Static
+			SensorType::Side
+			PhysicalTranslation(Vec3::new(-pitch_config.half_width - BALL_RADIUS - pitch_config.line_width,0.,0.))
 			--
-			{ pitch_side_colliders(pitch_config.clone(), -1., PitchAreaMask::NORTH) }	
+			{ pitch_side_colliders(pitch_config.clone(), 1., PitchCollisionZone::SOUTH) }	
+			--
+			{ pitch_side_colliders(pitch_config.clone(), -1., PitchCollisionZone::NORTH) }	
 		
 
 		]
 	}
+}
+
+
+#[derive(Component, Clone, Copy, Default)]
+pub enum SensorType{
+	#[default]
+	Side,
+	End,
 }
 
 
@@ -811,52 +687,7 @@ fn spawn_pitch(
 	let flag_material = make_flag_material(kit_gen, pitch_models.clone());
 	commands.spawn_scene(build_pitch(pitch_assets.clone(),pitch_models.clone(), pitch_config.clone(), flag_material));
 
-info!("test: {}", PitchAreaMask::SOUTH.combine(PitchAreaMask::OUTSIDE_GOAL).combine(PitchAreaMask::ANY).contains(PitchAreaMask::SOUTH.combine(PitchAreaMask::INSIDE_GOAL)));
-}
-
-#[derive(Resource, Clone)]
-pub struct PitchConfiguration{
-	pub half_width:f32,
-	pub half_length:f32,
-	border:f32,
-	stripe_count:u32,
-	line_width:f32,
-	centre_circle_radius:f32,
-	penalty_width:f32,
-	penalty_length:f32,
-	goal_area_width:f32,
-	goal_area_length:f32,
-	pub half_goal_width:f32,
-	pub goal_height:f32,
-	pub goal_depth:f32,
-	corner_arc_radius:f32,
-	pub penalty_spot_from_goal:f32,
-	penalty_arc_radius:f32,
-	pole_radius:f32,
-}
-
-impl Default for PitchConfiguration{
-	fn default() -> Self {
-		Self { 
-			half_width: 32., 
-			half_length: 45.,
-			stripe_count:16,
-			border:5.,
-			centre_circle_radius:9.16,
-    	penalty_width: 40.32,
-			penalty_length:16.5,
-			goal_area_width: 18.32,
-			goal_area_length: 5.5,
-			half_goal_width: 7.32 / 2.,
-			goal_height:2.44,
-			goal_depth:2.0,
-			corner_arc_radius: 1.,
-			penalty_spot_from_goal: 11.,
-			penalty_arc_radius: 9.15,
-    	line_width: 0.2,
-			pole_radius:0.1,
-		}
-	}
+info!("test: {}", PitchCollisionZone::SOUTH.combine(PitchCollisionZone::OUTSIDE_GOAL).combine(PitchCollisionZone::ANY).contains(PitchCollisionZone::SOUTH.combine(PitchCollisionZone::INSIDE_GOAL)));
 }
 
 

@@ -22,45 +22,7 @@ impl FrameMotion {
 }
 
 
-#[derive(Component, Debug, Clone, Copy)]
-pub struct Velocity{
-	pub direction:Dir3,
-	pub speed:f32,
-}
-
-
-impl Default for Velocity{
-	fn default() -> Self {
-		Self{ direction: Dir3::Y, speed: 0.}
-	}
-}
-impl Velocity{
-	pub const ZERO: Self = Self{ direction: Dir3::Y, speed: 0.};
-
-	pub fn zero(&mut self) -> Velocity{
-		self.direction= Dir3::Y;
-		self.speed = 0.;
-		*self
-	}
-	pub fn to_vec3(&self) -> Vec3{
-		self.direction * self.speed
-	}
-
-	pub fn from_vec3(value:Vec3) -> Option<Self>{
-		let (direction, speed) = Dir3::new_and_length(value).ok()?;
-		Some(Self{direction, speed})
-	}
-
-	pub fn as_frame_motion(&self, origin: Vec3, offset_seconds:f32, frame_period:f32) -> FrameMotion{
-		FrameMotion{
-			origin: origin + (self.direction * self.speed * offset_seconds),
-			direction: self.direction,
-			distance: self.speed * frame_period,
-		}
-	}
-}
-
-#[derive( Debug, Clone, Default)]
+#[derive(Component, Debug, Clone, Default)]
 pub enum ColliderShape{
 	Cylinder(CylinderTarget), 
 	Sphere(SphereTarget),
@@ -69,29 +31,6 @@ pub enum ColliderShape{
 	None,
 }
 
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ColliderFilter(pub u32);
-
-#[derive(Component, Debug, Clone, Default)]
-#[require(PhysicalProperties)]
-pub struct Collider<M:Default + Copy = ColliderFilter>{
-	pub	shape:ColliderShape,
-	pub restitution:f32,
-	pub filter: M,
-}
-
-#[derive(Component, Debug, Clone)]
-pub struct  PhysicalProperties{
-	pub restitution:f32,
-	pub mass:f32,
-}
-
-impl Default for PhysicalProperties{
-	fn default() -> Self {
-		Self{ restitution: 0.8, mass: 10000. }
-	}
-}
 
 pub struct SphereSweep {
 	pub start: Vec3,
@@ -111,9 +50,9 @@ pub trait Collidable {
 	fn narrow_phase(&self, movement:&FrameMotion, entity:Entity, sphere: &SphereSweep) -> Option<HitResult>;
 }
 
-impl <M:Default + Copy> Collidable for Collider<M>{
+impl Collidable for ColliderShape{
 		fn broad_phase(&self, movement:&FrameMotion, sphere: &SphereSweep) -> bool {
-			match &self.shape{
+			match self{
 				ColliderShape::Cylinder(cylinder_target) => cylinder_target.broad_phase(movement, sphere),
 				ColliderShape::Sphere(sphere_target) => sphere_target.broad_phase(movement, sphere),
 				ColliderShape::Plane(plane_target) => plane_target.broad_phase(movement, sphere),
@@ -122,7 +61,7 @@ impl <M:Default + Copy> Collidable for Collider<M>{
 		}
 
 		fn narrow_phase(&self, movement:&FrameMotion, entity:Entity, sphere: &SphereSweep) -> Option<HitResult> {
-			match &self.shape{
+			match self{
 				ColliderShape::Cylinder(cylinder_target) => cylinder_target.narrow_phase(movement, entity,sphere),
 				ColliderShape::Sphere(sphere_target) => sphere_target.narrow_phase(movement,entity, sphere),
 				ColliderShape::Plane(plane_target) => plane_target.narrow_phase(movement,entity, sphere),
@@ -131,7 +70,7 @@ impl <M:Default + Copy> Collidable for Collider<M>{
 		}
 }
 
-#[derive( Debug, Clone)]
+#[derive( Debug,Copy,  Clone)]
 pub struct CylinderTarget{
 	pub direction:Dir3, // from base to tip, normalized
 	pub radius:f32,
@@ -176,6 +115,10 @@ impl Collidable for CylinderTarget{
 
 		//A*t^2 + B*t + C = 0
 		let a = velocity_2d.length_squared();
+		//catch for both moving relative to each other
+		if a < EPSILON_TOLERANCE * EPSILON_TOLERANCE{
+			return None;
+		}
 		let b = 2. * start_2d.dot(velocity_2d);
 		let c = start_2d.length_squared() - total_radius.squared();
 
@@ -223,7 +166,7 @@ impl Collidable for CylinderTarget{
 	}
 }
 
-#[derive( Debug, Clone)]
+#[derive( Debug, Copy,  Clone)]
 pub struct PlaneTarget{
 	pub normal:Dir3,
 }
@@ -266,7 +209,7 @@ impl Collidable for PlaneTarget{
 	}
 }
 
-#[derive( Debug, Clone)]
+#[derive( Debug, Copy, Clone)]
 pub struct SphereTarget{
 	pub radius:f32,
 }
@@ -282,10 +225,15 @@ impl Collidable for SphereTarget{
 		
 		let vec_sphere = sphere.start - movement.origin;
 		let total_radius = sphere.radius + self.radius;
-		let velocity = (sphere.movement.direction * sphere.movement.distance) - (movement.direction * movement.distance);
+		let sphere_velocity = sphere.movement.direction * sphere.movement.distance;
+		let target_velocity = movement.direction * movement.distance;
+		let relative_velocity = sphere_velocity - target_velocity;
 
-		let a = velocity.length_squared();
-		let b = vec_sphere.dot(velocity);
+		let a = relative_velocity.length_squared();
+		//cant collide if not moving relative to each other!
+		if a < EPSILON_TOLERANCE * EPSILON_TOLERANCE{ return None; }
+
+		let b = 2.0 * vec_sphere.dot(relative_velocity);
 		let c = vec_sphere.length_squared() - total_radius.squared();
 
 		let discriminant = b * b - 4.0 * a * c;
@@ -300,8 +248,8 @@ impl Collidable for SphereTarget{
 
 		if t == f32::MAX { return None; }
 
-		let world_hit_point = sphere.start + t * velocity;
-		let normal = Dir3::new(world_hit_point - movement.origin).unwrap_or(Dir3::Y);
+		let world_hit_point = sphere.start + t * sphere_velocity;
+		let normal = Dir3::new(world_hit_point - (movement.origin + (target_velocity * t))).unwrap_or(Dir3::Y);
 
 		Some(HitResult {
 			time: t,
