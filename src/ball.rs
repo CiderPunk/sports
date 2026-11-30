@@ -279,6 +279,7 @@ fn do_movement(
 			}
 
 			//dont rebound off players if we're going a reasonalbe speed
+			//FIXME: Players that are stunned or on the floor should still cause collisions
 			if low_speed && *collider_type == ColliderType::Player{
 				continue;
 			}

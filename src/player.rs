@@ -36,10 +36,11 @@ impl Plugin for PlayerPlugin{
 			.add_message::<ActivePlayerSwitchMessage>()
 			.add_message::<KickMessage>()
 			.add_message::<SlideMessage>()
+			.add_message::<StunMessage>()
 			.add_message::<BallInteractionMessage>()
 			.add_systems(OnEnter(GameState::Initialize), (init_markers, init_player, spawn_players).chain())
 			.add_systems(Update, (update_active_marker_position, animate_player))
-			.add_systems(FixedUpdate,  (plan_movement, (kick_event_handler, slide_event_handler, ball_control, interaction_handler) ).chain().in_set(GameSchedule::PreMovement))
+			.add_systems(FixedUpdate,  (stun_handler, plan_movement, (kick_event_handler, slide_event_handler, ball_control, interaction_handler) ).chain().in_set(GameSchedule::PreMovement))
 			.add_systems(FixedUpdate, (switch_active_player, player_think, do_movement).in_set(GameSchedule::Movement))
 			.add_systems(Update, (check_active_player).run_if(on_timer(Duration::from_secs_f32(0.2))))
 			
@@ -101,12 +102,20 @@ pub struct BallInteractionMessage{
 	pub entity:Entity,
 }
 
+
+#[derive(Message)]
+pub struct StunMessage{
+	entity:Entity,
+	time_seconds:f32,
+}
+
+
 #[derive(Component, Default, PartialEq, Eq, Debug, Clone)]
 pub enum PlayerState {
   #[default]
 	None,
 	KickWindup(Stopwatch),
-	KickRecover(Timer),
+	Recover(Timer),
 	Slide(Timer),
 	SlideRecover(Timer),
 }
@@ -117,7 +126,7 @@ impl PlayerState{
 		match self{
 			PlayerState::None => true,
 			PlayerState::KickWindup(_) => true,
-			PlayerState::KickRecover(_) => false,
+			PlayerState::Recover(_) => false,
 			PlayerState::Slide(_) => true,
 			PlayerState::SlideRecover(_) => false,
 		}
@@ -127,7 +136,7 @@ impl PlayerState{
 		match self{
 			PlayerState::None => true,
 			PlayerState::KickWindup(_) => true,
-			PlayerState::KickRecover(_) => false,
+			PlayerState::Recover(_) => false,
 			PlayerState::Slide(_) => false,
 			PlayerState::SlideRecover(_) => false,
 		}
@@ -183,6 +192,30 @@ pub enum PlayerAnim{
 impl From<PlayerAnim> for usize {
 	fn from(anim: PlayerAnim) -> Self {
 		anim as usize
+	}
+}
+
+fn stun_handler(
+	mut stun_message_reader:MessageReader<StunMessage>,
+	mut player_query:Query<&mut PlayerState, With<Player>>
+){	
+	for stun in stun_message_reader.read(){
+		if let Ok(mut state) = player_query.get_mut(stun.entity){
+			match &mut *state {
+				PlayerState::None | PlayerState::KickWindup(_) => *state = PlayerState::Recover(Timer::from_seconds(stun.time_seconds, TimerMode::Once)),
+				PlayerState::Recover(timer) => {
+					if timer.remaining_secs() < stun.time_seconds{
+						*state = PlayerState::Recover(Timer::from_seconds(stun.time_seconds, TimerMode::Once));
+					}
+				}
+				PlayerState::Slide(_) => (),
+				PlayerState::SlideRecover(timer) =>	{
+					if timer.remaining_secs() < stun.time_seconds{
+						*state = PlayerState::SlideRecover(Timer::from_seconds(stun.time_seconds, TimerMode::Once));
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -353,7 +386,7 @@ fn animate_player(
 		match state {
 			PlayerState::None => (),
 			PlayerState::KickWindup(_) => (),
-			PlayerState::KickRecover(_) => (),
+			PlayerState::Recover(_) => (),
 			PlayerState::Slide(_) => continue,
 			PlayerState::SlideRecover(_) => continue,
 		};
@@ -395,11 +428,11 @@ fn plan_movement(
 				//unleash the kick?
 				if !movement.kick{
 					let kick_time = stopwatch.elapsed_secs();
-					*state = PlayerState::KickRecover(Timer::from_seconds(KICK_RECOVERY_TIME, TimerMode::Once));
+					*state = PlayerState::Recover(Timer::from_seconds(KICK_RECOVERY_TIME, TimerMode::Once));
 					kick_message_writer.write(KickMessage{ entity, kick_time });					
 				}
 			},
-			PlayerState::KickRecover(timer) =>{
+			PlayerState::Recover(timer) =>{
 				timer.tick(time.delta());
 				if timer.is_finished(){
 					*state = PlayerState::None;
@@ -610,17 +643,21 @@ fn slide_event_handler(
 	}
 }
 
+const STUN_RADIUS:f32 = 3.;
+const STUN_DURATION:f32 = 0.25;
 
 
 fn interaction_handler(
 	mut message_reader:MessageReader<BallInteractionMessage>,
+	mut stun_message_writer:MessageWriter<StunMessage>,
+	match_state:Res<MatchState>,
 	mut collider_query:Query<(&mut ColliderType, &PhysicalParent), Without<Ball>>,
-	player_query:Query<(&Velocity, &MovementControl, &TeamMember), (Without<PhysicalParent>, Without<Ball>)>,
+	player_query:Query<(&Velocity, &MovementControl, &TeamMember, &PitchEnd), (Without<PhysicalParent>, Without<Ball>)>,
 	mut ball_valocity_adjust_writer:MessageWriter<BallAdjustMessage>,
 ){
 	for message in message_reader.read(){
 		let Ok((mut collider_type, parent_entity)) = collider_query.get_mut(message.entity) else { continue;};
-		let Ok((velocity, movement, team)) = player_query.get(parent_entity.0) else{ continue;};
+		let Ok((velocity, movement, team, end)) = player_query.get(parent_entity.0) else{ continue;};
 
 		match &mut *collider_type{
 			ColliderType::None => (),
@@ -632,11 +669,24 @@ fn interaction_handler(
 			ColliderType::Player => {},
 		}
 		let movement_3d = Vec3::new(movement.direction.x, 0.0, movement.direction.y);
+		//TODO: limit to 45degrees from motion path
 		let shoot_dir = Dir3::new(movement_3d).unwrap_or(velocity.direction);
 		let power = velocity.speed / PLAYER_SLIDE_SPEED;
 		info!("Tackle! {}", power);
 
  		ball_valocity_adjust_writer.write(BallAdjustMessage { absolute: false, velocity: shoot_dir * velocity.speed, after_touch:Some(team.0) });
+		
+
+		//stun the opposition momentarily
+		let opposition = match end{
+				PitchEnd::North => &match_state.south_team,
+				PitchEnd::South => &match_state.north_team,
+		};
+		for player in opposition{
+			if (player.translation - match_state.ball_location).length_squared() < STUN_RADIUS * STUN_RADIUS{
+				stun_message_writer.write(StunMessage { entity: player.entity, time_seconds: STUN_DURATION });
+			}
+		}
 	}
 }
 
@@ -722,11 +772,11 @@ fn ball_control(
 		else{ 
 			1.
 		}};
-		let control = closest.control_factor * support_factor;
-		let control_force = -target.to_control_point * (closest.distance_match * (1.0 - pressure));
+		let combined_control = closest.control_factor * support_factor;
+		let control_force = -target.to_control_point * closest.distance_match;
 		let vel_diff = target.velocity - ball_velocity;
 		let speed_match_force = vel_diff * target.speed_match;		
-		let total_force = (speed_match_force + control_force) * control;
+		let total_force = (speed_match_force + control_force) * combined_control  * (1.0 - pressure);
 		(total_force, active_switch)		
 	};
 
@@ -736,63 +786,18 @@ fn ball_control(
 	gizmos.arrow(ball_translation.0, ball_translation.0 + north_force, bevy::color::palettes::css::BLUE);
 	gizmos.arrow(ball_translation.0, ball_translation.0 + south_force, bevy::color::palettes::css::RED);
 
+	//send message applyingnew forces
 	ball_valocity_adjust_writer.write(BallAdjustMessage { absolute:false, velocity: time.delta_secs() * (south_force + north_force), after_touch:None });
+
+
 	if let Some(north_active) = north_active{
 		active_player_writer.write(ActivePlayerSwitchMessage(north_active));
 	}
 	if let Some(south_active) = south_active{
 		active_player_writer.write(ActivePlayerSwitchMessage(south_active));
 	}
-	//let influence = compute_influence(&north, presure.south) + compute_influence(&south, presure.north);
-
 }
 
-
-/*
-		
-		match state{
-				PlayerState::None => (),
-				PlayerState::KickWindup(_) => (),
-				PlayerState::KickRecover(_) => continue,
-				PlayerState::Slide(_) => continue,
-				PlayerState::SlideRecover(_) => continue,
-		};
-
-		let Some(to_control_point) = to_nearest_control_point(ball_translation.0, translation.0, rotation.0) else{
-			continue;
-		};
-		gizmos.arrow(ball_translation.0, ball_translation.0 - to_control_point, bevy::color::palettes::css::RED);
-
-		let dist_squared = to_control_point.length_squared();
-		if dist_squared > MAX_CONTROL_DISTANCE * MAX_CONTROL_DISTANCE{
-			continue;
-		}
-		//distance from ball to player control spot
-		let dist = dist_squared.sqrt();
-		let t = dist / MAX_CONTROL_DISTANCE;
-		let inverted = 1. -t;
-		//distance factor is a smooth=step calculated effectiveness of player control
-		let distance_factor = inverted * inverted  * (3. - (2. * inverted));
-
-		let vel_diff = velocity.to_vec3() - ball_vec;
-		//effect of player dribnling the ball
-		let speed_match_force = vel_diff * player.speed_match_factor ;			
-		//effect of player moving the ball to optimal control position
-		
-		
-		let control_force = -to_control_point * player.distance_match_factor ;
-		//total force modulated by distance factor
-		let combined_force = (control_force + speed_match_force) * distance_factor;
-		//add top totallizer!
-		total_force+= combined_force;
-		//lets draw it for funzies
-		gizmos.arrow(ball_translation.0, ball_translation.0 + combined_force, bevy::color::palettes::css::BLUE);
-		
-	}
-
- 	//ball_valocity_adjust_writer.write(BallAdjustMessage { absolute: false, velocity: time.delta_secs() * total_force, after_touch:None });
-}
- */
 
 
 fn kick_event_handler(
