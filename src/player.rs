@@ -485,7 +485,7 @@ fn do_movement(
 	}
 }
 
-const ACTIVE_PLAYER_TRANSITION_DISTANCE:f32 = 20.0;
+const ACTIVE_PLAYER_TRANSITION_DISTANCE:f32 = 15.0;
 
 fn check_active_player(
 	mut message_writer:MessageWriter<ActivePlayerSwitchMessage>,
@@ -531,6 +531,7 @@ fn check_active_player(
 fn switch_active_player(
 	mut message_reader:MessageReader<ActivePlayerSwitchMessage>,
 	player_query:Query<&TeamMember>,
+	team_query:Query<Option<&PlayerControlled>>,
 	previous_player_query:Query<(&TeamMember, Entity),With<ActiveControl>>,
 	mut commands:Commands,
 ){
@@ -538,6 +539,9 @@ fn switch_active_player(
 		let Ok(team) = player_query.get(message.0) else {
 			continue;
 		};  
+		//check the team is player controlled
+		let Ok(Some(_)) = team_query.get(team.0) else{ continue; } ;
+
 		for (player_team, entity) in previous_player_query{
 			if player_team.0 == team.0{
 				//switch to same user null-op
