@@ -2,11 +2,11 @@ use bevy::prelude::*;
 use std::{f32::consts::PI, time::Duration };
 use bevy::{gltf::GltfMesh, light::NotShadowCaster, time::{Stopwatch, common_conditions::on_timer}, world_serialization::WorldInstanceReady};
 use bevy_asset_loader::prelude::*;
-use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative,  kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, Restitution, SoccerCollider}, team::{PitchEnd, PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
+use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, Restitution, SoccerCollider}, team::{PitchEnd, PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
 
 const PLAYER_SPEED: f32 = 10.;
 const PLAYER_SLIDE_SPEED: f32 = 18.;
-const PLAYER_SLIDE_RECOVERY_TIME: f32 = 0.5;
+const PLAYER_SLIDE_RECOVERY_TIME: f32 = 0.8;
 const PLAYER_SLIDE_TIME:f32 = 0.6;
 const PLAYER_SLIDE_MIN_DISTANCE:f32 = 1.5;
 const PLAYER_TURN_SPEED: f32 = 3.0;
@@ -705,6 +705,7 @@ struct Candidate{
 	active:bool,
 }
 
+
 fn ball_control(
 	presure:Res<BallPressure>,
 	ball:Single<( &Velocity, &PhysicalTranslation), With<Ball>>,
@@ -712,7 +713,8 @@ fn ball_control(
 	mut gizmos: Gizmos,
 	time:Res<Time<Fixed>>,
 	mut ball_valocity_adjust_writer:MessageWriter<BallAdjustMessage>,
-	mut active_player_writer:MessageWriter<ActivePlayerSwitchMessage>
+	mut active_player_writer:MessageWriter<ActivePlayerSwitchMessage>,
+	mut posession_writer:MessageWriter<PossesionMessage>,
 ){
 	let ( ball_velocity,  ball_translation) = ball.into_inner();
 	if ball_translation.0.y > MAX_DRIBBLE_HEIGHT{ return; } //no dribbling high balls!
@@ -751,10 +753,10 @@ fn ball_control(
 		}
 	}
 
-	let compute_influence = |candidates: &[Candidate], pressure:f32| -> (Vec3, Option<Entity>) {
+	let compute_influence = |candidates: &[Candidate], pressure:f32| -> (Vec3, Option<Entity>, f32) {
 		let mut active_switch:Option<Entity> = None;
 		if candidates.len() == 0{
-			return (Vec3::ZERO, None);
+			return (Vec3::ZERO, None, 0.);
 		}
 		//is active player in there
 		let active = candidates.iter().find(|p| { p.active });
@@ -781,18 +783,24 @@ fn ball_control(
 		let vel_diff = target.velocity - ball_velocity;
 		let speed_match_force = vel_diff * target.speed_match;		
 		let total_force = (speed_match_force + control_force) * combined_control  * (1.0 - pressure);
-		(total_force, active_switch)		
+		(total_force, active_switch, closest.control_factor)		
 	};
 
-	let (north_force, north_active) = compute_influence(&north, presure.south);
-	let (south_force, south_active) = compute_influence(&south, presure.north);
+	let (north_force, north_active, north_closest_power) = compute_influence(&north, presure.south);
+	let (south_force, south_active, south_closest_power) = compute_influence(&south, presure.north);
 
 	gizmos.arrow(ball_translation.0, ball_translation.0 + north_force, bevy::color::palettes::css::BLUE);
 	gizmos.arrow(ball_translation.0, ball_translation.0 + south_force, bevy::color::palettes::css::RED);
 
 	//send message applyingnew forces
 	ball_valocity_adjust_writer.write(BallAdjustMessage { absolute:false, velocity: time.delta_secs() * (south_force + north_force), after_touch:None });
+	//update who's in possession
+	let possesor = 
+		if north_closest_power.max(south_closest_power) > 0.8{ None }
+		else if north_closest_power == south_closest_power { None} 
+		else if  north_closest_power > south_closest_power  { north_active} else { south_active }; 
 
+	posession_writer.write(PossesionMessage{ entity:possesor });
 
 	if let Some(north_active) = north_active{
 		active_player_writer.write(ActivePlayerSwitchMessage(north_active));

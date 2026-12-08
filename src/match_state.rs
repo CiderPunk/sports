@@ -9,7 +9,7 @@ impl Plugin for MatchStatePlugin{
 		app
 			.init_resource::<MatchState>()
 			.init_resource::<BallPressure>()
-			.add_message::<BallPossesionMessage>()
+			.add_message::<PossesionMessage>()
 			.add_systems(OnEnter(GameState::Playing), init_match_state)
 			.add_systems(FixedPreUpdate, (update_match_state, calculate_ball_pressure).chain())
 			.add_systems(FixedUpdate, handle_pitch_sensors)
@@ -18,8 +18,8 @@ impl Plugin for MatchStatePlugin{
 }
 
 #[derive(Message)]
-pub struct BallPossesionMessage{
-	entity:Entity,
+pub struct PossesionMessage{
+	pub entity:Option<Entity>,
 }
 
 
@@ -68,7 +68,7 @@ fn init_match_state(
 
 
 fn update_match_state(
-	mut possesion_reader:MessageReader<BallPossesionMessage>,
+	mut possesion_reader:MessageReader<PossesionMessage>,
 	mut match_state:ResMut<MatchState>,
 	time:Res<Time>,
 	ball:Single<(&Ball, &Velocity, &PhysicalTranslation)>,
@@ -101,6 +101,10 @@ fn update_match_state(
 		else{
 			match_state.south_team.push(snapshot);
 		}
+	}
+
+	for message in possesion_reader.read(){
+		match_state.posession = message.entity;
 	}
 }
 
