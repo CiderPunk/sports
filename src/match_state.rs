@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::{ball::{Ball, PitchSensorMessage}, constants::OPTIMAL_CONTROL_DISTANCE, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::PlayerState, shared::PitchConfiguration, team::{Team, TeamMember}};
+use crate::{ball::{Ball, PitchSensorMessage}, constants::OPTIMAL_CONTROL_DISTANCE, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::PlayerState, shared::{PitchConfiguration, PitchEnd}, team::{Team, TeamMember}};
  
 pub struct MatchStatePlugin;
 
@@ -54,14 +54,9 @@ fn handle_pitch_sensors(
 
 fn init_match_state(
 	mut match_state:ResMut<MatchState>,
-	teams:Query<(Entity, &Team)>,
 	pitch_config:Res<PitchConfiguration>,
 ){
 	match_state.match_time = Timer::from_seconds(90., TimerMode::Once);
-	//get which team is occupying the top of the pitch
-	if let Some((entity,_)) =  teams.iter().find(|(_, team)| team.top ){
-		match_state.top_team = Some(entity);		
-	}
 	match_state.half_length = pitch_config.half_length ;
 	match_state.half_width = pitch_config.half_width;
 }
@@ -72,17 +67,14 @@ fn update_match_state(
 	mut match_state:ResMut<MatchState>,
 	time:Res<Time>,
 	ball:Single<(&Ball, &Velocity, &PhysicalTranslation)>,
-	player_team_query:Query<&TeamMember>,
-	players:Query<(Entity, &PhysicalTranslation, &PhysicalRotation, &Velocity, &TeamMember, &PlayerState)>
+	player_team_query:Query<&PitchEnd>,
+	players:Query<(Entity, &PhysicalTranslation, &PhysicalRotation, &Velocity, &PitchEnd, &PlayerState)>
 ){
 	match_state.match_time.tick(time.delta());
 	let (ball, ball_velocity,  ball_translation) = ball.into_inner();
 	match_state.ball_location = ball_translation.0;
 	match_state.ball_velocity = ball_velocity.to_vec3();
-	match_state.posession = ball.possession
-		.and_then(|player|{ player_team_query.get(player).ok()})
-		.map(|team| team.0);
-
+	match_state.ball_prediction = ball_translation.0 + match_state.ball_velocity * 0.5;
 	match_state.north_team.clear();
 	match_state.south_team.clear();
 
@@ -94,18 +86,27 @@ fn update_match_state(
 			can_attack: player_state.can_attack(), 
 			can_dribble: player_state.can_dribble(),
     	rotation:rotation.0,	
+			ball_distance_squared:(translation.0 - ball_translation.0).length_squared(),
 		};
-		if match_state.top_team == Some(team.0){
-			match_state.north_team.push(snapshot);
-		}
-		else{
-			match_state.south_team.push(snapshot);
+
+		match team{
+			PitchEnd::North => 	match_state.north_team.push(snapshot),
+			PitchEnd::South => 	match_state.south_team.push(snapshot),
 		}
 	}
 
+	//order by distance from ball
+	match_state.north_team.sort_by(|p1, p2| p1.ball_distance_squared.total_cmp(&p2.ball_distance_squared));
+	match_state.south_team.sort_by(|p1, p2| p1.ball_distance_squared.total_cmp(&p2.ball_distance_squared));
+
 	for message in possesion_reader.read(){
 		match_state.posession = message.entity;
+		match_state.attack = message
+			.entity
+			.and_then(|entity| player_team_query.get(entity).ok())
+			.copied();
 	}
+
 }
 
 fn calculate_ball_pressure(
@@ -153,9 +154,10 @@ fn calculate_team_pressure(team:&[PlayerSnapshot], ball_location: Vec3, ball_vel
 pub struct MatchState{
 	pub match_time:Timer,
 	pub ball_location:Vec3,
+	pub ball_prediction:Vec3,
 	pub ball_velocity:Vec3,
 	pub posession:Option<Entity>,
-	pub top_team:Option<Entity>, //which team is north...
+	pub attack:Option<PitchEnd>,
 	pub half_length:f32,
 	pub half_width:f32,
 	pub north_team:Vec<PlayerSnapshot>,
@@ -170,6 +172,7 @@ pub struct PlayerSnapshot{
 	pub velocity:Vec3,
 	pub can_attack:bool,
 	pub can_dribble:bool,
+	pub ball_distance_squared:f32,
 }
 
 #[derive(Resource, Debug, Default)]

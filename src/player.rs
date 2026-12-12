@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use std::{f32::consts::PI, time::Duration };
 use bevy::{gltf::GltfMesh, light::NotShadowCaster, time::{Stopwatch, common_conditions::on_timer}, world_serialization::WorldInstanceReady};
 use bevy_asset_loader::prelude::*;
-use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, Restitution, SoccerCollider}, team::{PitchEnd, PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
+use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, PitchEnd, Restitution, SoccerCollider}, team::{ PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
 
 const PLAYER_SPEED: f32 = 10.;
 const PLAYER_SLIDE_SPEED: f32 = 18.;
@@ -262,9 +262,9 @@ fn spawn_players(
 				kit = team.goalie_kit;
 			}
 
-			let (facing, z_pos) = match team.top{
-				true => (0., -2.),
-				false => (PI, 2.),
+			let (facing, z_pos) = match end{
+				PitchEnd::North =>(0., -2.),
+				PitchEnd::South =>(PI, 2.),
 			};
 
 			let id = commands.spawn((
@@ -310,7 +310,7 @@ fn spawn_players(
 
 			info!("spawned player {}", id);
 			//cheat and make north player 1 active for now
-			if i == 0 && team.top{
+			if i == 0 && *end == PitchEnd::North{
 				//commands.entity(id).insert(ActivePlayer);
 				info!("Player {}", id);
 			}
@@ -561,15 +561,18 @@ const POSITION_REDUCED_SPEED_FACTOR:f32 = 0.6;
 //AI player think
 fn player_think(
 	match_state:Res<MatchState>,
-	players:Query<(&PhysicalTranslation, &TeamMember, &Position, &mut MovementControl, &mut TargetRotation), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
+	players:Query<(&PhysicalTranslation, &PitchEnd, &Position, &mut MovementControl, &mut TargetRotation), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
 ){
-	for (translation, team, position,  mut movement, mut target_rotation) in players{
+	for (translation, end, position,  mut movement, mut target_rotation) in players{
 		//are we top or bottom
-		let top = match_state.top_team == Some(team.0);
-		let side_multiplier = if top { 1.} else { -1.};
+		
+		let side_multiplier = match end {
+			PitchEnd::North => 1.,
+			PitchEnd::South => -1.,
+		};
 		
 		//are we defending
-		let attacking = match_state.posession == Some(team.0);	
+		let attacking = match_state.attack == Some(*end);
 		let ball_loc = match_state.ball_location.z;
 		let mut position_depth = match_state.half_length + (ball_loc * side_multiplier); 
 		if attacking{
@@ -815,7 +818,7 @@ fn ball_control(
 fn kick_event_handler(
 	mut kick_message_reader:MessageReader<KickMessage>,
 	mut active_player_message_writer:MessageWriter<ActivePlayerSwitchMessage>,
-	player_query:Query<(&PhysicalTranslation, &PhysicalRotation, &TargetRotation, &TeamMember), Without<Ball>>,
+	player_query:Query<(&PhysicalTranslation, &PhysicalRotation, &TargetRotation, &PitchEnd, &TeamMember), Without<Ball>>,
 	ball:Single<(Entity, &PhysicalTranslation, &Velocity), With<Ball>>,
 	match_state:Res<MatchState>,	
 	mut ball_writer:MessageWriter<BallAdjustMessage>,
@@ -826,7 +829,7 @@ fn kick_event_handler(
 
 	let (ball_entity, ball_translation, mut velocity) = ball.into_inner();
 	for message in kick_message_reader.read(){
-		let Ok((player_translation, player_rotation, target_rotation, team)) = player_query.get(message.entity) else {
+		let Ok((player_translation, player_rotation, target_rotation, end, team)) = player_query.get(message.entity) else {
 			continue; 
 		};
 		let to_control_point = to_nearest_control_point(ball_translation.0, player_translation.0, player_rotation.0);
@@ -847,10 +850,10 @@ fn kick_event_handler(
 		}	
 		else{
 			//pass
-			let is_top_team = Some(team.0) == match_state.top_team;
-			let pass_candidates = match is_top_team{
-				true => &match_state.north_team,
-				false => &match_state.south_team,
+
+			let pass_candidates = match end{
+				PitchEnd::North=> &match_state.north_team,
+				PitchEnd::South => &match_state.south_team,
 			};
 
 			let mut best_distance_angle:Option<f32> = None;
