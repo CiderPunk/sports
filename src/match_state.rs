@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::{ball::{Ball, PitchSensorMessage}, constants::OPTIMAL_CONTROL_DISTANCE, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::PlayerState, shared::{PitchConfiguration, PitchEnd}, team::{Team, TeamMember}};
+use crate::{ball::{Ball, PitchSensorMessage}, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::PlayerState, shared::*, team::{Team, TeamMember}};
  
 pub struct MatchStatePlugin;
 
@@ -62,19 +62,25 @@ fn init_match_state(
 }
 
 
+//how far ahead tro predict ball position
+const BALL_PREDICTION_TIME:f32 = 0.5;
+//time before ball posession resets after last touch
+const BALL_POSESSION_RESET:f32 = 2.0;
+
 fn update_match_state(
 	mut possesion_reader:MessageReader<PossesionMessage>,
 	mut match_state:ResMut<MatchState>,
-	time:Res<Time>,
-	ball:Single<(&Ball, &Velocity, &PhysicalTranslation)>,
+	time:Res<Time<Fixed>>,
+	ball:Single<(&Velocity, &PhysicalTranslation), With<Ball>>,
 	player_team_query:Query<&PitchEnd>,
 	players:Query<(Entity, &PhysicalTranslation, &PhysicalRotation, &Velocity, &PitchEnd, &PlayerState)>
 ){
 	match_state.match_time.tick(time.delta());
-	let (ball, ball_velocity,  ball_translation) = ball.into_inner();
+	let (ball_velocity,  ball_translation) = ball.into_inner();
 	match_state.ball_location = ball_translation.0;
 	match_state.ball_velocity = ball_velocity.to_vec3();
-	match_state.ball_prediction = ball_translation.0 + match_state.ball_velocity * 0.5;
+	let predicted_ball_position = ball_translation.0 + match_state.ball_velocity * BALL_PREDICTION_TIME;
+	match_state.ball_prediction = predicted_ball_position;
 	match_state.north_team.clear();
 	match_state.south_team.clear();
 
@@ -86,7 +92,7 @@ fn update_match_state(
 			can_attack: player_state.can_attack(), 
 			can_dribble: player_state.can_dribble(),
     	rotation:rotation.0,	
-			ball_distance_squared:(translation.0 - ball_translation.0).length_squared(),
+			predicted_ball_distance_squared:(translation.0 - predicted_ball_position).length_squared(),
 		};
 
 		match team{
@@ -96,17 +102,25 @@ fn update_match_state(
 	}
 
 	//order by distance from ball
-	match_state.north_team.sort_by(|p1, p2| p1.ball_distance_squared.total_cmp(&p2.ball_distance_squared));
-	match_state.south_team.sort_by(|p1, p2| p1.ball_distance_squared.total_cmp(&p2.ball_distance_squared));
+	match_state.north_team.sort_by(|p1, p2| p1.predicted_ball_distance_squared.total_cmp(&p2.predicted_ball_distance_squared));
+	match_state.south_team.sort_by(|p1, p2| p1.predicted_ball_distance_squared.total_cmp(&p2.predicted_ball_distance_squared));
+
+	match_state.posession_timer.tick(time.delta());
+	if match_state.posession_timer.just_finished(){
+		match_state.team_posession = None;
+	}
 
 	for message in possesion_reader.read(){
-		match_state.posession = message.entity;
-		match_state.attack = message
+		match_state.possession = message.entity;
+		match_state.team_posession = message				
 			.entity
 			.and_then(|entity| player_team_query.get(entity).ok())
 			.copied();
+		if match_state.team_posession.is_some(){
+			//reset possession timer
+			match_state.posession_timer = Timer::from_seconds(BALL_POSESSION_RESET, TimerMode::Once);
+		}
 	}
-
 }
 
 fn calculate_ball_pressure(
@@ -156,12 +170,20 @@ pub struct MatchState{
 	pub ball_location:Vec3,
 	pub ball_prediction:Vec3,
 	pub ball_velocity:Vec3,
-	pub posession:Option<Entity>,
-	pub attack:Option<PitchEnd>,
+	pub possession:Option<Entity>,
+	pub team_posession:Option<PitchEnd>,
+	pub posession_timer:Timer,
 	pub half_length:f32,
 	pub half_width:f32,
 	pub north_team:Vec<PlayerSnapshot>,
 	pub south_team:Vec<PlayerSnapshot>,
+}
+
+
+#[derive(Resource, Debug, Default)]
+pub struct PitchSize{
+
+
 }
 
 #[derive(Debug, Clone)]
@@ -172,7 +194,7 @@ pub struct PlayerSnapshot{
 	pub velocity:Vec3,
 	pub can_attack:bool,
 	pub can_dribble:bool,
-	pub ball_distance_squared:f32,
+	pub predicted_ball_distance_squared:f32,
 }
 
 #[derive(Resource, Debug, Default)]

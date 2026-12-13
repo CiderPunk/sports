@@ -41,7 +41,7 @@ impl Plugin for PlayerPlugin{
 			.add_systems(OnEnter(GameState::Initialize), (init_markers, init_player, spawn_players).chain())
 			.add_systems(Update, (update_active_marker_position, animate_player))
 			.add_systems(FixedUpdate,  (stun_handler, plan_movement, (kick_event_handler, slide_event_handler, ball_control, interaction_handler) ).chain().in_set(GameSchedule::PreMovement))
-			.add_systems(FixedUpdate, (switch_active_player, player_think, do_movement).in_set(GameSchedule::Movement))
+			.add_systems(FixedUpdate, (switch_active_player, player_think, player_controller_action, do_movement).chain().in_set(GameSchedule::Movement))
 			.add_systems(Update, (check_active_player).run_if(on_timer(Duration::from_secs_f32(0.2))))
 			
 			;
@@ -276,6 +276,7 @@ fn spawn_players(
 					WorldAssetRoot(player_assets.player_scene.clone()),
 					TeamMember(team_entity),
 					Thinker,
+					AiController::None,
 					PlayerState::None,
 				),
 				(
@@ -468,8 +469,6 @@ fn plan_movement(
 			velocity.direction = Dir3::Y;
 			velocity.speed = 0.;
 		}	
-
-
 	}
 }
 
@@ -558,10 +557,126 @@ const POSITION_DISTANCE_VARIANCE:f32 = 2.5;
 const POSITION_REDUCED_SPEED_DISTANCE:f32 = 5.0;
 const POSITION_REDUCED_SPEED_FACTOR:f32 = 0.6;
 
-//AI player think
+#[derive(Component, Clone, Copy, PartialEq, Debug, Default)]
+pub enum AiController{
+	#[default]
+	None,
+	Formation,
+	Intercept(Vec3),
+	Dribble,
+}
+
 fn player_think(
 	match_state:Res<MatchState>,
-	players:Query<(&PhysicalTranslation, &PitchEnd, &Position, &mut MovementControl, &mut TargetRotation), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
+	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &mut AiController), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
+){
+	for (entity, side, translation, mut ai_controller) in players{
+		let (us, them) = match side{
+			PitchEnd::North => (&match_state.north_team, &match_state.south_team),
+			PitchEnd::South => (&match_state.south_team, &match_state.north_team),
+		};
+		//do we have the ball
+		if match_state.team_posession == Some(*side){
+			//do i have the ball???
+			if match_state.possession == Some(entity){
+				//TODO: decide pass, dribble or shoot!
+			}
+			else{
+				//TODO: decide support, goto space, hold formation
+			}
+		} 
+		else{
+			//TODO: decide press attack, mark players, hold formation
+			player_think_defend(entity, translation.0, &us, &them, &match_state, &mut ai_controller);
+		}
+	}
+}
+
+
+fn player_think_defend(
+	entity:Entity, 
+	translation:Vec3,
+	us:&Vec<PlayerSnapshot>,
+	them:&Vec<PlayerSnapshot>,
+	match_state:&MatchState,
+	ai_controller:&mut AiController,
+) {
+	let Some(index) = us.iter().position(|player| player.entity == entity)else{ return; };
+	if index == 1{
+		if let Some((intercept,_)) = calculate_intercept(translation, PLAYER_SPEED, match_state.ball_location, match_state.ball_velocity){
+			*ai_controller = AiController::Intercept(intercept);
+		};
+	}
+	
+}
+
+
+//calculates intercept point and time
+fn calculate_intercept(
+	player_pos:Vec3,
+	player_max_speed:f32,
+	ball_pos:Vec3,
+	ball_vel:Vec3,
+) ->Option<(Vec3, f32)>{
+	let diff = ball_pos.xz() - player_pos.xz();
+	let dist_squared = diff.length_squared();
+	let ball_vel_2d = ball_vel.xz();
+	if dist_squared < MAX_CONTROL_DISTANCE * MAX_CONTROL_DISTANCE{
+		return Some((ball_pos,0.));
+	}
+	let a = ball_vel_2d.length_squared() - player_max_speed * player_max_speed;
+	let b = 2.0 * diff.dot(ball_vel_2d);
+	let c = dist_squared;
+
+	let intercept_time = if a.abs() < EPSILON_TOLERANCE{
+		if b.abs() < EPSILON_TOLERANCE{ return None; }
+		let time = -c / b;
+		if time > 0. { time } else { return None; }  
+	}
+	else{
+		let disc = b * b - 4.0 * a * c;
+		//ball moving away faster thanplayer can catch
+		if disc < 0.{ return None; }
+		let disc_sqrt = disc.sqrt();
+		let t1 = (-b - disc_sqrt) / (2. * a);
+		let t2 = (-b + disc_sqrt) / (2. * a); 
+		match (t1> 0., t2 >0.)  {
+			(true, true) => t1.min(t2),
+			(true, false) => t1,
+			(false, true) => t2,
+			(false, false) => return None,
+		}
+	};
+	let intercept_point = ball_pos + ball_vel * intercept_time;
+	Some((intercept_point.with_y(0.), intercept_time))
+}
+
+fn player_controller_action(
+	players:Query<(&AiController,&PhysicalTranslation, &mut MovementControl), (With<Player>, Without<ActiveControl>)>,
+){
+	for (controller, translation, mut movement) in players{
+		match controller {
+				AiController::None => 	movement.direction = Vec2::ZERO,
+				AiController::Formation => movement.direction = Vec2::ZERO,
+				AiController::Intercept(target) => {
+					let diff = target - translation.0;
+					movement.direction = diff.xz().normalize_or_zero();
+				},
+				AiController::Dribble =>movement.direction = Vec2::ZERO, 	
+		}
+
+	}
+
+
+}
+
+
+
+/*
+//AI player think
+fn player_think_old(
+	match_state:Res<MatchState>,
+	players:Query<(&PhysicalTranslation, &PitchEnd, &Position, &mut MovementControl, &mut TargetRotation, ), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
 ){
 	for (translation, end, position,  mut movement, mut target_rotation) in players{
 		//are we top or bottom
@@ -599,7 +714,7 @@ fn player_think(
 		}
 	}
 }
-
+ */
 
 
 fn slide_event_handler(
@@ -819,7 +934,7 @@ fn kick_event_handler(
 	mut kick_message_reader:MessageReader<KickMessage>,
 	mut active_player_message_writer:MessageWriter<ActivePlayerSwitchMessage>,
 	player_query:Query<(&PhysicalTranslation, &PhysicalRotation, &TargetRotation, &PitchEnd, &TeamMember), Without<Ball>>,
-	ball:Single<(Entity, &PhysicalTranslation, &Velocity), With<Ball>>,
+	ball:Single<&PhysicalTranslation, With<Ball>>,
 	match_state:Res<MatchState>,	
 	mut ball_writer:MessageWriter<BallAdjustMessage>,
 ){
@@ -827,7 +942,7 @@ fn kick_event_handler(
 		return;
 	}
 
-	let (ball_entity, ball_translation, mut velocity) = ball.into_inner();
+	let ball_translation = ball.into_inner();
 	for message in kick_message_reader.read(){
 		let Ok((player_translation, player_rotation, target_rotation, end, team)) = player_query.get(message.entity) else {
 			continue; 
