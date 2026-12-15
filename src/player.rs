@@ -4,7 +4,7 @@ use bevy::{gltf::GltfMesh, light::NotShadowCaster, time::{Stopwatch, common_cond
 use bevy_asset_loader::prelude::*;
 use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, PitchEnd, Restitution, SoccerCollider}, team::{ PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
 
-const PLAYER_SPEED: f32 = 10.;
+const PLAYER_SPEED: f32 = 8.;
 const PLAYER_SLIDE_SPEED: f32 = 18.;
 const PLAYER_SLIDE_RECOVERY_TIME: f32 = 0.8;
 const PLAYER_SLIDE_TIME:f32 = 0.6;
