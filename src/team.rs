@@ -1,6 +1,6 @@
 use core::slice;
 use bevy::{color::palettes::{css::{BLUE, DARK_BLUE, LIMEGREEN, RED, WHITE, YELLOW}, tailwind::GRAY_700}, prelude::*};
-use crate::kit::{KitColour, KitConfiguration};
+use crate::{kit::{KitColour, KitConfiguration}, shared::PitchEnd};
 
 pub struct TeamPlugin;
 
@@ -13,16 +13,8 @@ impl Plugin for TeamPlugin{
 }
 
 
-#[derive(Component, Default, Debug, PartialEq, Eq, Clone, Copy)]
-pub enum PitchEnd{
-	#[default]
-	North, 
-	South, 
-}
-
 #[derive(Debug,Component, Clone)]
 pub struct Team{
-	pub top:bool,
 	pub name:String, 
 	pub kit:KitConfiguration,
 	pub goalie_kit:KitConfiguration,
@@ -57,7 +49,7 @@ fn init_teams(
 		PlayerControlled,
 		PitchEnd::North,
 		Team{
-			top: true,
+
 			name: String::from("Reds"),
 			kit:KitConfiguration { 
 				pattern: crate::kit::KitPattern::Quatered, 
@@ -78,7 +70,6 @@ fn init_teams(
 	commands.spawn((
 		PitchEnd::South,
 		Team{
-			top:false,
 			name: String::from("Blues"),
 			kit:KitConfiguration { 
 				pattern: crate::kit::KitPattern::Solid, 
