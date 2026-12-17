@@ -43,7 +43,6 @@ impl Plugin for PlayerPlugin{
 			.add_systems(FixedUpdate,  (stun_handler, plan_movement, (kick_event_handler, slide_event_handler, ball_control, interaction_handler) ).chain().in_set(GameSchedule::PreMovement))
 			.add_systems(FixedUpdate, (switch_active_player, player_think, player_controller_action, do_movement).chain().in_set(GameSchedule::Movement))
 			.add_systems(Update, (check_active_player).run_if(on_timer(Duration::from_secs_f32(0.2))))
-			
 			;
 	}
 }
@@ -65,7 +64,7 @@ impl Default for Player{
 }
 
 #[derive(Component)]
-pub struct Position(Vec2);
+pub struct FormationPosition(Vec2);
 
 #[derive(Component)]
 pub struct ActiveMarker;
@@ -119,6 +118,34 @@ pub enum PlayerState {
 	Slide(Timer),
 	SlideRecover(Timer),
 }
+
+
+#[derive(Component, Debug,  PartialEq, Clone)]
+pub enum PlayerPosition{
+	Attack(Vec2), 
+	Midfield(Vec2),
+	Defend(Vec2), 
+	GoalKeeper,
+}
+
+
+	pub const FORMATION_THREE_THREE_FOUR:[PlayerPosition;11] = [
+		PlayerPosition::Attack(Vec2{ x:-0.8, y:0.9}),
+		PlayerPosition::Attack(Vec2{ x:0., y:0.9}),
+		PlayerPosition::Attack(Vec2{ x:0.8, y:0.9}),
+		//midifeld
+		PlayerPosition::Midfield(Vec2{ x:-0.4, y:0.6}),
+		PlayerPosition::Midfield(Vec2{ x:0.4, y:0.6}),
+		PlayerPosition::Midfield(Vec2{ x:0., y:0.6}),
+		//defenders
+		PlayerPosition::Defend(Vec2{ x:-0.75, y:0.2}),
+		PlayerPosition::Defend(Vec2{ x:0.75, y:0.2}),
+		PlayerPosition::Defend(Vec2{ x:-0.25, y:0.2}),
+		PlayerPosition::Defend(Vec2{ x:0.25, y:0.2}),
+		//goalie
+		PlayerPosition::GoalKeeper,
+	];
+
 
 
 impl PlayerState{
@@ -233,24 +260,7 @@ fn spawn_players(
 	teams_query:Query<(Entity, &Team, &PitchEnd)>,
 	player_assets: Res<PlayerAssets>,
 ){
-
-	//go for a classic 4-3-3 whatever that is!
-	const POSITIONS:[Vec2;11] = [
-		Vec2{ x:-0.8, y:0.9},
-		Vec2{ x:0., y:0.9},
-		Vec2{ x:0.8, y:0.9},
-		//midifeld
-		Vec2{ x:-0.4, y:0.6},
-		Vec2{ x:0.4, y:0.6},
-		Vec2{ x:0., y:0.6},
-		//defenders
-		Vec2{ x:-0.75, y:0.2},
-		Vec2{ x:0.75, y:0.2},
-		Vec2{ x:-0.25, y:0.2},
-		Vec2{ x:0.25, y:0.2},
-		//goalie
-		Vec2{ x:0., y:0.05},
-	];
+	let formation = FORMATION_THREE_THREE_FOUR;
 
 	for (team_entity, team, end) in teams_query{
 
@@ -266,6 +276,8 @@ fn spawn_players(
 				PitchEnd::North =>(0., -2.),
 				PitchEnd::South =>(PI, 2.),
 			};
+
+			let Some(position)  = formation.get(i) else{continue;};
 
 			let id = commands.spawn((
 				(
@@ -297,7 +309,7 @@ fn spawn_players(
 					ColliderType::Player,
 					//Restitution(PLAYER_RESTITUTION),
 					PitchCollisionZone::ANY,
-					Position(POSITIONS[i]),
+					position.clone(),
 				)
 				
 			))
@@ -553,24 +565,22 @@ fn switch_active_player(
 	}
 }
 
-const POSITION_DISTANCE_VARIANCE:f32 = 2.5;
-const POSITION_REDUCED_SPEED_DISTANCE:f32 = 5.0;
-const POSITION_REDUCED_SPEED_FACTOR:f32 = 0.6;
+
 
 #[derive(Component, Clone, Copy, PartialEq, Debug, Default)]
 pub enum AiController{
 	#[default]
 	None,
 	Formation,
-	Intercept(Vec3),
+	MoveTo(Vec3),
 	Dribble,
 }
 
 fn player_think(
 	match_state:Res<MatchState>,
-	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &mut AiController), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
+	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &PlayerPosition, &mut AiController), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
 ){
-	for (entity, side, translation, mut ai_controller) in players{
+	for (entity, side, translation, position, mut ai_controller) in players{
 		let (us, them) = match side{
 			PitchEnd::North => (&match_state.north_team, &match_state.south_team),
 			PitchEnd::South => (&match_state.south_team, &match_state.north_team),
@@ -587,7 +597,7 @@ fn player_think(
 		} 
 		else{
 			//TODO: decide press attack, mark players, hold formation
-			player_think_defend(entity, translation.0, &us, &them, &match_state, &mut ai_controller);
+			player_think_defend(entity, &position, translation.0, &us, &them, &match_state, &mut ai_controller);
 		}
 	}
 }
@@ -595,6 +605,7 @@ fn player_think(
 
 fn player_think_defend(
 	entity:Entity, 
+	position:&PlayerPosition,
 	translation:Vec3,
 	us:&Vec<PlayerSnapshot>,
 	them:&Vec<PlayerSnapshot>,
@@ -604,11 +615,47 @@ fn player_think_defend(
 	let Some(index) = us.iter().position(|player| player.entity == entity)else{ return; };
 	if index == 1{
 		if let Some((intercept,_)) = calculate_intercept(translation, PLAYER_SPEED, match_state.ball_location, match_state.ball_velocity){
-			*ai_controller = AiController::Intercept(intercept);
+			*ai_controller = AiController::MoveTo(intercept);
 		};
 	}
-	
+	else{
+		*ai_controller  = match position{
+			PlayerPosition::Attack(vec2) => calculate_formation(vec2),
+			PlayerPosition::Midfield(vec2) => todo!(),
+			PlayerPosition::Defend(vec2) => todo!(),
+			PlayerPosition::GoalKeeper => todo!(),
+		};
+	}
 }
+
+fn calculate_formation(
+	pos:Vec2, 
+	match_state:&MatchState,
+	attack:bool,
+)->Vec3{
+
+	let ball_loc = match_state.ball_location.z;
+	let mut position_depth = match_state.half_length + (ball_loc * side_multiplier); 
+	if attack{
+		position_depth *= 1.5;
+	}
+	position_depth = position_depth.clamp(0.2 * match_state.half_length, 1.95 * match_state.half_length);
+
+	let target_position = Vec2::new(position.0.x * match_state.half_width,  ((position_depth * position.0.y)- match_state.half_length)* side_multiplier);
+	let diff = target_position - translation.0.xz();
+	let dist_squared= diff.length_squared();
+	
+	if dist_squared > POSITION_DISTANCE_VARIANCE * POSITION_DISTANCE_VARIANCE{
+		movement.direction = diff.normalize_or_zero();
+		if dist_squared < POSITION_REDUCED_SPEED_DISTANCE * POSITION_REDUCED_SPEED_DISTANCE{
+			movement.direction *= POSITION_REDUCED_SPEED_FACTOR;
+		}
+		//movement.target_angle = movement.direction.to_angle();
+		//info!("moving to target:{} position:{} movement:{} diff:{} attacking:{} top:{}",target_position, position.0, movement.direction, diff, attacking, top );
+	}
+
+}
+
 
 
 //calculates intercept point and time
@@ -658,7 +705,7 @@ fn player_controller_action(
 		match controller {
 				AiController::None => 	movement.direction = Vec2::ZERO,
 				AiController::Formation => movement.direction = Vec2::ZERO,
-				AiController::Intercept(target) => {
+				AiController::MoveTo(target) => {
 					let diff = target - translation.0;
 					movement.direction = diff.xz().normalize_or_zero();
 				},
