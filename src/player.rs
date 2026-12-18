@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use rand::distr::Map;
 use std::{f32::consts::PI, time::Duration };
 use bevy::{gltf::GltfMesh, light::NotShadowCaster, time::{Stopwatch, common_conditions::on_timer}, world_serialization::WorldInstanceReady};
 use bevy_asset_loader::prelude::*;
@@ -597,7 +598,7 @@ fn player_think(
 		} 
 		else{
 			//TODO: decide press attack, mark players, hold formation
-			player_think_defend(entity, &position, translation.0, &us, &them, &match_state, &mut ai_controller);
+			player_think_defend(entity, &side, &position, translation.0, &us, &them, &match_state, &mut ai_controller);
 		}
 	}
 }
@@ -605,6 +606,7 @@ fn player_think(
 
 fn player_think_defend(
 	entity:Entity, 
+	end:&PitchEnd,
 	position:&PlayerPosition,
 	translation:Vec3,
 	us:&Vec<PlayerSnapshot>,
@@ -619,21 +621,29 @@ fn player_think_defend(
 		};
 	}
 	else{
-		*ai_controller  = match position{
-			PlayerPosition::Attack(vec2) => calculate_formation(vec2),
-			PlayerPosition::Midfield(vec2) => todo!(),
-			PlayerPosition::Defend(vec2) => todo!(),
-			PlayerPosition::GoalKeeper => todo!(),
-		};
+		*ai_controller = AiController::MoveTo( match position{
+			PlayerPosition::Attack(formation_pos) => calculate_formation(translation, *formation_pos, &end, &match_state, false),
+			PlayerPosition::Midfield(formation_pos) => calculate_formation(translation, *formation_pos, &end, &match_state, false),
+			PlayerPosition::Defend(formation_pos) => calculate_formation(translation, *formation_pos, &end, &match_state, false),
+			PlayerPosition::GoalKeeper => Vec3::new(0.,0.,0.)
+		});
 	}
 }
 
+const POSITION_DISTANCE_VARIANCE:f32 = 0.5;
+
+
 fn calculate_formation(
-	pos:Vec2, 
+	translation:Vec3,
+	formation_pos:Vec2, 
+	end:&PitchEnd,
 	match_state:&MatchState,
 	attack:bool,
 )->Vec3{
-
+	let side_multiplier = match end{
+			PitchEnd::North => 1.,
+			PitchEnd::South => -1.,
+	};
 	let ball_loc = match_state.ball_location.z;
 	let mut position_depth = match_state.half_length + (ball_loc * side_multiplier); 
 	if attack{
@@ -641,19 +651,7 @@ fn calculate_formation(
 	}
 	position_depth = position_depth.clamp(0.2 * match_state.half_length, 1.95 * match_state.half_length);
 
-	let target_position = Vec2::new(position.0.x * match_state.half_width,  ((position_depth * position.0.y)- match_state.half_length)* side_multiplier);
-	let diff = target_position - translation.0.xz();
-	let dist_squared= diff.length_squared();
-	
-	if dist_squared > POSITION_DISTANCE_VARIANCE * POSITION_DISTANCE_VARIANCE{
-		movement.direction = diff.normalize_or_zero();
-		if dist_squared < POSITION_REDUCED_SPEED_DISTANCE * POSITION_REDUCED_SPEED_DISTANCE{
-			movement.direction *= POSITION_REDUCED_SPEED_FACTOR;
-		}
-		//movement.target_angle = movement.direction.to_angle();
-		//info!("moving to target:{} position:{} movement:{} diff:{} attacking:{} top:{}",target_position, position.0, movement.direction, diff, attacking, top );
-	}
-
+	Vec3::new(formation_pos.x * match_state.half_width,  0., ((position_depth * formation_pos.y)- match_state.half_length)* side_multiplier)
 }
 
 
