@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::{ball::{Ball, PitchSensorMessage}, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::PlayerState, shared::*, team::{Team, TeamMember}};
+use crate::{ball::{Ball, PitchSensorMessage}, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::{Intercept, PlayerState}, shared::*, team::{Team, TeamMember}};
  
 pub struct MatchStatePlugin;
 
@@ -73,7 +73,7 @@ fn update_match_state(
 	time:Res<Time<Fixed>>,
 	ball:Single<(&Velocity, &PhysicalTranslation), With<Ball>>,
 	player_team_query:Query<&PitchEnd>,
-	players:Query<(Entity, &PhysicalTranslation, &PhysicalRotation, &Velocity, &PitchEnd, &PlayerState)>
+	players:Query<(Entity, &PhysicalTranslation, &PhysicalRotation, &Velocity, &PitchEnd, &PlayerState, &Intercept)>
 ){
 	match_state.match_time.tick(time.delta());
 	let (ball_velocity,  ball_translation) = ball.into_inner();
@@ -84,7 +84,7 @@ fn update_match_state(
 	match_state.north_team.clear();
 	match_state.south_team.clear();
 
-	for (entity, translation, rotation, velocity, team, player_state) in players{
+	for (entity, translation, rotation, velocity, team, player_state,intercept) in players{
 		let snapshot = PlayerSnapshot{ 
 			entity, 
 			translation:translation.0, 
@@ -92,7 +92,7 @@ fn update_match_state(
 			can_attack: player_state.can_attack(), 
 			can_dribble: player_state.can_dribble(),
     	rotation:rotation.0,	
-			predicted_ball_distance_squared:(translation.0 - predicted_ball_position).length_squared(),
+			intercept_time: intercept.time,
 		};
 
 		match team{
@@ -102,8 +102,8 @@ fn update_match_state(
 	}
 
 	//order by distance from ball
-	match_state.north_team.sort_by(|p1, p2| p1.predicted_ball_distance_squared.total_cmp(&p2.predicted_ball_distance_squared));
-	match_state.south_team.sort_by(|p1, p2| p1.predicted_ball_distance_squared.total_cmp(&p2.predicted_ball_distance_squared));
+	match_state.north_team.sort_by(|p1, p2| p1.intercept_time.total_cmp(&p2.intercept_time));
+	match_state.south_team.sort_by(|p1, p2| p1.intercept_time.total_cmp(&p2.intercept_time));
 
 	match_state.posession_timer.tick(time.delta());
 	if match_state.posession_timer.just_finished(){
@@ -194,7 +194,7 @@ pub struct PlayerSnapshot{
 	pub velocity:Vec3,
 	pub can_attack:bool,
 	pub can_dribble:bool,
-	pub predicted_ball_distance_squared:f32,
+	pub intercept_time:f32,
 }
 
 #[derive(Resource, Debug, Default)]

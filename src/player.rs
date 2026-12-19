@@ -64,6 +64,19 @@ impl Default for Player{
 	}
 }
 
+#[derive(Component, Debug)]
+pub struct Intercept{
+	pub time:f32,
+	pub direction:Vec3,
+}
+
+impl Default for Intercept{
+	fn default() -> Self {
+		Self { time: f32::MAX, direction: Vec3::ZERO }
+	}
+}
+
+
 #[derive(Component)]
 pub struct FormationPosition(Vec2);
 
@@ -291,6 +304,7 @@ fn spawn_players(
 					Thinker,
 					AiController::None,
 					PlayerState::None,
+					Intercept::default(),
 				),
 				(
 					MovementControl{ direction: Vec2::ZERO, kick_timer: Stopwatch::new(), kick:false },
@@ -572,16 +586,22 @@ fn switch_active_player(
 pub enum AiController{
 	#[default]
 	None,
-	Formation,
 	MoveTo(Vec3),
-	Dribble,
 }
 
 fn player_think(
 	match_state:Res<MatchState>,
-	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &PlayerPosition, &mut AiController), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
+	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &PlayerPosition, &mut AiController, &mut Intercept), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
 ){
-	for (entity, side, translation, position, mut ai_controller) in players{
+	for (entity, side, translation, position, mut ai_controller, mut intercept) in players{
+
+		if let Some(new_intercept) = calculate_intercept(translation.0, PLAYER_SPEED, match_state.ball_location, match_state.ball_velocity){
+			*intercept = new_intercept;
+		}
+		else{
+			*intercept = Intercept::default();
+		}
+
 		let (us, them) = match side{
 			PitchEnd::North => (&match_state.north_team, &match_state.south_team),
 			PitchEnd::South => (&match_state.south_team, &match_state.north_team),
@@ -598,7 +618,7 @@ fn player_think(
 		} 
 		else{
 			//TODO: decide press attack, mark players, hold formation
-			player_think_defend(entity, &side, &position, translation.0, &us, &them, &match_state, &mut ai_controller);
+			player_think_defend(entity, &side, &position, translation.0, &intercept, &us, &them, &match_state, &mut ai_controller);
 		}
 	}
 }
@@ -609,6 +629,7 @@ fn player_think_defend(
 	end:&PitchEnd,
 	position:&PlayerPosition,
 	translation:Vec3,
+	intercept:&Intercept,
 	us:&Vec<PlayerSnapshot>,
 	them:&Vec<PlayerSnapshot>,
 	match_state:&MatchState,
@@ -616,9 +637,7 @@ fn player_think_defend(
 ) {
 	let Some(index) = us.iter().position(|player| player.entity == entity)else{ return; };
 	if index == 1{
-		if let Some((intercept,_)) = calculate_intercept(translation, PLAYER_SPEED, match_state.ball_location, match_state.ball_velocity){
-			*ai_controller = AiController::MoveTo(intercept);
-		};
+		*ai_controller = AiController::MoveTo(intercept.direction);
 	}
 	else{
 		*ai_controller = AiController::MoveTo( match position{
@@ -641,8 +660,8 @@ fn calculate_formation(
 	attack:bool,
 )->Vec3{
 	let side_multiplier = match end{
-			PitchEnd::North => 1.,
-			PitchEnd::South => -1.,
+			PitchEnd::North => -1.,
+			PitchEnd::South => 1.,
 	};
 	let ball_loc = match_state.ball_location.z;
 	let mut position_depth = match_state.half_length + (ball_loc * side_multiplier); 
@@ -662,12 +681,12 @@ fn calculate_intercept(
 	player_max_speed:f32,
 	ball_pos:Vec3,
 	ball_vel:Vec3,
-) ->Option<(Vec3, f32)>{
+) ->Option<Intercept>{
 	let diff = ball_pos.xz() - player_pos.xz();
 	let dist_squared = diff.length_squared();
 	let ball_vel_2d = ball_vel.xz();
 	if dist_squared < MAX_CONTROL_DISTANCE * MAX_CONTROL_DISTANCE{
-		return Some((ball_pos,0.));
+		return Some(Intercept{ time: 0., direction:ball_pos });
 	}
 	let a = ball_vel_2d.length_squared() - player_max_speed * player_max_speed;
 	let b = 2.0 * diff.dot(ball_vel_2d);
@@ -693,7 +712,7 @@ fn calculate_intercept(
 		}
 	};
 	let intercept_point = ball_pos + ball_vel * intercept_time;
-	Some((intercept_point.with_y(0.), intercept_time))
+	Some(Intercept{ time: intercept_time, direction:intercept_point.with_y(0.) })
 }
 
 fn player_controller_action(
@@ -702,17 +721,13 @@ fn player_controller_action(
 	for (controller, translation, mut movement) in players{
 		match controller {
 				AiController::None => 	movement.direction = Vec2::ZERO,
-				AiController::Formation => movement.direction = Vec2::ZERO,
 				AiController::MoveTo(target) => {
 					let diff = target - translation.0;
 					movement.direction = diff.xz().normalize_or_zero();
 				},
-				AiController::Dribble =>movement.direction = Vec2::ZERO, 	
 		}
 
 	}
-
-
 }
 
 
