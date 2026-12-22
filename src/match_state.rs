@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::{ball::{Ball, PitchSensorMessage}, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::{Intercept, PlayerState}, shared::*, team::{Team, TeamMember}};
+use crate::{ball::{Ball, BallHistory, PitchSensorMessage}, game_state::GameState, motion::*, physics::EPSILON_TOLERANCE, pitch::SensorType, player::{Intercept, PlayerState}, shared::*, team::{Team, TeamMember}};
  
 pub struct MatchStatePlugin;
 
@@ -70,6 +70,7 @@ const BALL_POSESSION_RESET:f32 = 2.0;
 fn update_match_state(
 	mut possesion_reader:MessageReader<PossesionMessage>,
 	mut match_state:ResMut<MatchState>,
+	ball_history:Res<BallHistory>,
 	time:Res<Time<Fixed>>,
 	ball:Single<(&Velocity, &PhysicalTranslation), With<Ball>>,
 	player_team_query:Query<&PitchEnd>,
@@ -80,9 +81,11 @@ fn update_match_state(
 	match_state.ball_location = ball_translation.0;
 	match_state.ball_velocity = ball_velocity.to_vec3();
 	let predicted_ball_position = ball_translation.0 + match_state.ball_velocity * BALL_PREDICTION_TIME;
-	match_state.ball_prediction = predicted_ball_position;
+	match_state.ball_average = predicted_ball_position;
 	match_state.north_team.clear();
 	match_state.south_team.clear();
+	
+	match_state.ball_average = ball_history.average();
 
 	for (entity, translation, rotation, velocity, team, player_state,intercept) in players{
 		let snapshot = PlayerSnapshot{ 
@@ -168,7 +171,7 @@ fn calculate_team_pressure(team:&[PlayerSnapshot], ball_location: Vec3, ball_vel
 pub struct MatchState{
 	pub match_time:Timer,
 	pub ball_location:Vec3,
-	pub ball_prediction:Vec3,
+	pub ball_average:Vec3,
 	pub ball_velocity:Vec3,
 	pub possession:Option<Entity>,
 	pub team_posession:Option<PitchEnd>,

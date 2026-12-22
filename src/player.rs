@@ -3,7 +3,7 @@ use rand::distr::Map;
 use std::{f32::consts::PI, time::Duration };
 use bevy::{gltf::GltfMesh, light::NotShadowCaster, time::{Stopwatch, common_conditions::on_timer}, world_serialization::WorldInstanceReady};
 use bevy_asset_loader::prelude::*;
-use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, PitchEnd, Restitution, SoccerCollider}, team::{ PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
+use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{self, AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage, BallHistory}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, PitchEnd, Restitution, SoccerCollider}, team::{ PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
 
 const PLAYER_SPEED: f32 = 8.;
 const PLAYER_SLIDE_SPEED: f32 = 18.;
@@ -78,9 +78,6 @@ impl Default for Intercept{
 
 
 #[derive(Component)]
-pub struct FormationPosition(Vec2);
-
-#[derive(Component)]
 pub struct ActiveMarker;
 
 #[derive(Component)]
@@ -134,30 +131,33 @@ pub enum PlayerState {
 }
 
 
-#[derive(Component, Debug,  PartialEq, Clone)]
-pub enum PlayerPosition{
-	Attack(Vec2), 
-	Midfield(Vec2),
-	Defend(Vec2), 
+#[derive(Component, Debug,Clone)]
+pub struct PlayerPosition{
+	position:FormationPosition,
+	coord:Vec2,
+}
+
+#[derive(Debug,  PartialEq, Clone)]
+pub enum FormationPosition{
+	Attack, 
+	Midfield,
+	Defend, 
 	GoalKeeper,
 }
 
 
 	pub const FORMATION_THREE_THREE_FOUR:[PlayerPosition;11] = [
-		PlayerPosition::Attack(Vec2{ x:-0.8, y:0.9}),
-		PlayerPosition::Attack(Vec2{ x:0., y:0.9}),
-		PlayerPosition::Attack(Vec2{ x:0.8, y:0.9}),
-		//midifeld
-		PlayerPosition::Midfield(Vec2{ x:-0.4, y:0.6}),
-		PlayerPosition::Midfield(Vec2{ x:0.4, y:0.6}),
-		PlayerPosition::Midfield(Vec2{ x:0., y:0.6}),
-		//defenders
-		PlayerPosition::Defend(Vec2{ x:-0.75, y:0.2}),
-		PlayerPosition::Defend(Vec2{ x:0.75, y:0.2}),
-		PlayerPosition::Defend(Vec2{ x:-0.25, y:0.2}),
-		PlayerPosition::Defend(Vec2{ x:0.25, y:0.2}),
-		//goalie
-		PlayerPosition::GoalKeeper,
+		PlayerPosition{ position: FormationPosition::Attack, coord:Vec2{ x:-0.8, y:0.9}},
+		PlayerPosition{ position: FormationPosition::Attack, coord:Vec2{ x:0., y:0.9}},
+		PlayerPosition{ position: FormationPosition::Attack, coord:Vec2{ x:0.8, y:0.9 }},
+		PlayerPosition{ position: FormationPosition::Midfield, coord:Vec2{ x:-0.4, y:0.6}},
+		PlayerPosition{ position: FormationPosition::Midfield, coord:Vec2{ x:0.4, y:0.6}},
+		PlayerPosition{ position: FormationPosition::Midfield, coord:Vec2{ x:0., y:0.6}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{x:-0.75, y:0.2}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{x:0.75, y:0.2}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{ x:-0.25, y:0.2}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{x:0.25, y:0.2}},
+		PlayerPosition{ position: FormationPosition::GoalKeeper, coord:Vec2{ x:-0.8, y:0.9}},
 	];
 
 
@@ -594,8 +594,7 @@ fn player_think(
 	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &PlayerPosition, &mut AiController, &mut Intercept), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
 ){
 	for (entity, side, translation, position, mut ai_controller, mut intercept) in players{
-
-		if let Some(new_intercept) = calculate_intercept(translation.0, PLAYER_SPEED, match_state.ball_location, match_state.ball_velocity){
+		if let Some(new_intercept) = calculate_intercept(translation.0, PLAYER_SPEED, match_state.ball_location, match_state.ball_average){
 			*intercept = new_intercept;
 		}
 		else{
@@ -611,9 +610,10 @@ fn player_think(
 			//do i have the ball???
 			if match_state.possession == Some(entity){
 				//TODO: decide pass, dribble or shoot!
+				player_think_possess(entity, &side, &position, translation.0, &intercept, &us, &them, &match_state, &mut ai_controller);
 			}
 			else{
-				//TODO: decide support, goto space, hold formation
+				player_think_offence(entity, &side, &position, translation.0, &intercept, &us, &them, &match_state, &mut ai_controller);
 			}
 		} 
 		else{
@@ -623,6 +623,42 @@ fn player_think(
 	}
 }
 
+fn player_think_possess(
+	entity:Entity, 
+	end:&PitchEnd,
+	position:&PlayerPosition,
+	translation:Vec3,
+	intercept:&Intercept,
+	us:&Vec<PlayerSnapshot>,
+	them:&Vec<PlayerSnapshot>,
+	match_state:&MatchState,
+	ai_controller:&mut AiController,
+) {
+	//let Some(index) = us.iter().position(|player| player.entity == entity)else{ return; };
+	*ai_controller = AiController::None;
+
+}
+
+fn player_think_offence(
+	entity:Entity, 
+	end:&PitchEnd,
+	position:&PlayerPosition,
+	translation:Vec3,
+	intercept:&Intercept,
+	us:&Vec<PlayerSnapshot>,
+	them:&Vec<PlayerSnapshot>,
+	match_state:&MatchState,
+	ai_controller:&mut AiController,
+) {
+		*ai_controller = match position.position{
+			FormationPosition::Attack | 
+			FormationPosition::Defend | 
+			FormationPosition::Midfield |
+			FormationPosition::GoalKeeper => 
+				//AiController::MoveTo(calculate_formation(translation, position.coord, &end, &match_state, false)),
+				AiController::None,
+		}
+	}
 
 fn player_think_defend(
 	entity:Entity, 
@@ -640,12 +676,13 @@ fn player_think_defend(
 		*ai_controller = AiController::MoveTo(intercept.direction);
 	}
 	else{
-		*ai_controller = AiController::MoveTo( match position{
-			PlayerPosition::Attack(formation_pos) => calculate_formation(translation, *formation_pos, &end, &match_state, false),
-			PlayerPosition::Midfield(formation_pos) => calculate_formation(translation, *formation_pos, &end, &match_state, false),
-			PlayerPosition::Defend(formation_pos) => calculate_formation(translation, *formation_pos, &end, &match_state, false),
-			PlayerPosition::GoalKeeper => Vec3::new(0.,0.,0.)
-		});
+		*ai_controller = match position.position{
+			FormationPosition::Attack | 
+			FormationPosition::Defend | 
+			FormationPosition::Midfield |
+			FormationPosition::GoalKeeper => 
+				AiController::MoveTo(calculate_formation(translation, position.coord, &end, &match_state, false)),
+		};
 	}
 }
 
@@ -660,8 +697,8 @@ fn calculate_formation(
 	attack:bool,
 )->Vec3{
 	let side_multiplier = match end{
-			PitchEnd::North => -1.,
-			PitchEnd::South => 1.,
+			PitchEnd::North => 1.,
+			PitchEnd::South => -1.,
 	};
 	let ball_loc = match_state.ball_location.z;
 	let mut position_depth = match_state.half_length + (ball_loc * side_multiplier); 

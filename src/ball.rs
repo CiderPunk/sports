@@ -1,5 +1,5 @@
 use bevy::{camera::visibility::NoFrustumCulling, math::FloatPow, prelude::*, time::Stopwatch};
-use std::f32::consts::PI;
+use std::{collections::VecDeque, f32::consts::PI};
 use bevy_asset_loader::prelude::*;
 use crate::{assets::AssetLoadState, ball, constants::*, game_control::{ActiveControl, MovementControl}, game_schedule::GameSchedule, game_state::GameState, helpers::*, motion::{PhysicalRotation, PhysicalTranslation, Velocity}, physics::{Collidable, ColliderShape, EPSILON_TOLERANCE, FrameMotion, HitResult, SphereSweep, SphereTarget}, player::{BallInteractionMessage, Player, PlayerState}, shared::{ColliderType, PitchCollisionZone, PitchConfiguration, Restitution, SoccerCollider}};
 
@@ -21,7 +21,7 @@ const BALL_MASS:f32 = 0.43;
 //const GROUND_DECELERATION:f32 = (BALL_MASS * GRAVITY * ROLLING_RESISTANCE) / BALL_MASS;  
 const GROUND_DECELERATION:f32 = GRAVITY_DOWN * ROLLING_RESISTANCE;  
 
-
+const BALL_VELOCITY_AVERAGE_FRAMES:usize = 6;
 
 pub struct BallPlugin;
 impl Plugin for BallPlugin{
@@ -32,10 +32,11 @@ impl Plugin for BallPlugin{
 				LoadingStateConfig::new(AssetLoadState::Startup)
 				.load_collection::<BallAssets>(),
 			)
+			.insert_resource(BallHistory::new(BALL_VELOCITY_AVERAGE_FRAMES))
 			.add_message::<PitchSensorMessage>()
 			.add_systems(OnEnter(GameState::Playing), spawn_ball)
 			.add_systems(FixedUpdate, (after_touch, physics).chain().in_set(GameSchedule::PreMovement))
-			.add_systems(FixedUpdate, (apply_velocity_changes, do_movement, do_rotation).chain().in_set(GameSchedule::Movement))
+			.add_systems(FixedUpdate, (apply_velocity_changes, do_movement, do_rotation, update_ball_history).chain().in_set(GameSchedule::Movement))
 
 
 
@@ -62,6 +63,7 @@ pub struct BallAssets {
 }
 
 
+
 #[derive(Component, Debug)]
 pub struct Ball{
 	pub possession:Option<Entity>,
@@ -82,6 +84,49 @@ pub struct PitchSensorMessage{
 	pub location:Vec3,
 }
 
+#[derive(Resource)]
+pub struct BallHistory{
+	samples:VecDeque<Vec3>,
+	sum:Vec3,
+	capacity:usize,
+}
+
+impl BallHistory{
+	pub fn new(frames:usize) -> Self{
+		Self{ 
+			samples:VecDeque::with_capacity(frames),
+			sum:Vec3::ZERO,
+			capacity: frames,
+		}
+	}
+
+	pub fn push(&mut self, vel:Vec3){
+		if self.samples.len() == self.capacity{
+			if let Some(last) = self.samples.pop_back(){
+				self.sum -= last;
+			}
+		}
+		self.samples.push_front(vel);
+		self.sum += vel;
+	}
+
+	pub fn average(&self)->Vec3{
+		let len = self.samples.len(); 
+		if len == 0{
+			Vec3::ZERO
+		}
+		else{
+			self.sum / len as f32
+		}
+	}
+
+	pub fn reset(&mut self){
+		self.samples.clear();
+		self.sum = Vec3::ZERO;
+	}
+
+}
+
 /*
 fn debug_ball_position(
 	ball:Single<(&PhysicalTranslation, &WorldAssetRoot), With<Ball>>,
@@ -92,6 +137,14 @@ fn debug_ball_position(
 	gizmos.sphere(translation.0, BALL_RADIUS, RED); //(ball_translation.0, bevy::color::palettes::css::BLUE);
 }
  */
+
+fn update_ball_history(
+	ball_velocity:Single<&Velocity, With<Ball>>,
+	mut ball_history:ResMut<BallHistory>,
+){
+	ball_history.push(ball_velocity.to_vec3());
+}
+
 fn spawn_ball(
 	mut commands:Commands,
 	ball_assets:Res<BallAssets>,
