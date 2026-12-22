@@ -587,6 +587,7 @@ pub enum AiController{
 	#[default]
 	None,
 	MoveTo(Vec3),
+	Dribble(Vec3),
 }
 
 fn player_think(
@@ -634,9 +635,10 @@ fn player_think_possess(
 	match_state:&MatchState,
 	ai_controller:&mut AiController,
 ) {
-	//let Some(index) = us.iter().position(|player| player.entity == entity)else{ return; };
-	*ai_controller = AiController::None;
 
+
+	let goal = Vec3::new(0.,0.,match_state.half_width * end.to_coord_multiplier());
+	*ai_controller = AiController::Dribble(goal - translation);
 }
 
 fn player_think_offence(
@@ -729,25 +731,26 @@ fn calculate_intercept(
 	let b = 2.0 * diff.dot(ball_vel_2d);
 	let c = dist_squared;
 
-	let intercept_time = if a.abs() < EPSILON_TOLERANCE{
-		if b.abs() < EPSILON_TOLERANCE{ return None; }
-		let time = -c / b;
-		if time > 0. { time } else { return None; }  
-	}
-	else{
-		let disc = b * b - 4.0 * a * c;
-		//ball moving away faster thanplayer can catch
-		if disc < 0.{ return None; }
-		let disc_sqrt = disc.sqrt();
-		let t1 = (-b - disc_sqrt) / (2. * a);
-		let t2 = (-b + disc_sqrt) / (2. * a); 
-		match (t1> 0., t2 >0.)  {
-			(true, true) => t1.min(t2),
-			(true, false) => t1,
-			(false, true) => t2,
-			(false, false) => return None,
+	let intercept_time = 
+		if a.abs() < EPSILON_TOLERANCE{
+			if b.abs() < EPSILON_TOLERANCE{ return None; }
+			let time = -c / b;
+			if time > 0. { time } else { return None; }  
 		}
-	};
+		else{
+			let disc = b * b - 4.0 * a * c;
+			//ball moving away faster thanplayer can catch
+			if disc < 0.{ return None; }
+			let disc_sqrt = disc.sqrt();
+			let t1 = (-b - disc_sqrt) / (2. * a);
+			let t2 = (-b + disc_sqrt) / (2. * a); 
+			match (t1 > 0., t2 > 0.)  {
+				(true, true) => t1.min(t2),
+				(true, false) => t1,
+				(false, true) => t2,
+				(false, false) => return None,
+			}
+		};
 	let intercept_point = ball_pos + ball_vel * intercept_time;
 	Some(Intercept{ time: intercept_time, direction:intercept_point.with_y(0.) })
 }
@@ -757,13 +760,16 @@ fn player_controller_action(
 ){
 	for (controller, translation, mut movement) in players{
 		match controller {
-				AiController::None => 	movement.direction = Vec2::ZERO,
-				AiController::MoveTo(target) => {
-					let diff = target - translation.0;
-					movement.direction = diff.xz().normalize_or_zero();
-				},
+			AiController::None => 	movement.direction = Vec2::ZERO,
+			AiController::MoveTo(target) => {
+				let diff = target - translation.0;
+				movement.direction = diff.xz().normalize_or_zero();
+			},
+			AiController::Dribble(dir) => {
+				movement.direction = dir.xz().normalize_or_zero();
+				
+			},
 		}
-
 	}
 }
 

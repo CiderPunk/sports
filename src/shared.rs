@@ -37,6 +37,15 @@ pub enum PitchEnd{
 	South, 
 }
 
+impl PitchEnd{
+	pub fn to_coord_multiplier(&self)->f32{
+		match self {
+			PitchEnd::North => 1.,
+			PitchEnd::South => -1.,
+		}
+	}
+}
+
 
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
