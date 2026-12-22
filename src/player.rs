@@ -968,17 +968,16 @@ fn ball_control(
 		}
 	}
 
-	let compute_influence = |candidates: &[Candidate], pressure:f32| -> (Vec3, Option<Entity>, f32) {
+	let compute_influence = |candidates: &[Candidate], pressure:f32| -> (Vec3, Option<Entity>, Option<Entity>, f32) {
 		let mut active_switch:Option<Entity> = None;
 		if candidates.len() == 0{
-			return (Vec3::ZERO, None, 0.);
+			return (Vec3::ZERO, None, None, 0.);
 		}
 		//is active player in there
 		let active = candidates.iter().find(|p| { p.active });
 		//closest
 		let Some(closest) = candidates.iter().max_by(|x,y| {  x.control_factor.total_cmp(&y.control_factor) }) else{ panic!("Failed to find closest player"); };
-		//target active or failing that closest
-		
+		//switch player if closest has over a threshold control
 		if active.is_none() && closest.control_factor > 0.8{
 			active_switch = Some(closest.entity);
 		}
@@ -998,11 +997,11 @@ fn ball_control(
 		let vel_diff = target.velocity - ball_velocity;
 		let speed_match_force = vel_diff * target.speed_match;		
 		let total_force = (speed_match_force + control_force) * combined_control  * (1.0 - pressure);
-		(total_force, active_switch, closest.control_factor)		
+		(total_force, active_switch, Some(closest.entity), closest.control_factor)		
 	};
 
-	let (north_force, north_active, north_closest_power) = compute_influence(&north, presure.south);
-	let (south_force, south_active, south_closest_power) = compute_influence(&south, presure.north);
+	let (north_force, north_active_switch, north_closest, north_closest_power) = compute_influence(&north, presure.south);
+	let (south_force, south_active_switch, south_closest, south_closest_power) = compute_influence(&south, presure.north);
 
 	gizmos.arrow(ball_translation.0, ball_translation.0 + north_force, bevy::color::palettes::css::BLUE);
 	gizmos.arrow(ball_translation.0, ball_translation.0 + south_force, bevy::color::palettes::css::RED);
@@ -1011,17 +1010,20 @@ fn ball_control(
 	ball_valocity_adjust_writer.write(BallAdjustMessage { absolute:false, velocity: time.delta_secs() * (south_force + north_force), after_touch:None });
 	//update who's in possession
 	let possesor = 
-		if north_closest_power.max(south_closest_power) > 0.8{ None }
+		if north_closest_power.max(south_closest_power) < 0.8{ None }
 		else if north_closest_power == south_closest_power { None} 
-		else if  north_closest_power > south_closest_power  { north_active} else { south_active }; 
+		else if  north_closest_power > south_closest_power  { north_closest} else { south_closest }; 
+
+
+	//info!("north power: {} active:{:?}, south power: {} active: {:?}", north_closest_power, north_active, south_closest_power, south_active);
 
 	posession_writer.write(PossesionMessage{ entity:possesor });
 
-	if let Some(north_active) = north_active{
-		active_player_writer.write(ActivePlayerSwitchMessage(north_active));
+	if let Some(north_active_switch) = north_active_switch{
+		active_player_writer.write(ActivePlayerSwitchMessage(north_active_switch));
 	}
-	if let Some(south_active) = south_active{
-		active_player_writer.write(ActivePlayerSwitchMessage(south_active));
+	if let Some(south_active_switch) = south_active_switch{
+		active_player_writer.write(ActivePlayerSwitchMessage(south_active_switch));
 	}
 }
 

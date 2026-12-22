@@ -17,7 +17,7 @@ impl Plugin for MatchStatePlugin{
 	}
 }
 
-#[derive(Message)]
+#[derive(Message, Debug)]
 pub struct PossesionMessage{
 	pub entity:Option<Entity>,
 }
@@ -104,7 +104,7 @@ fn update_match_state(
 		}
 	}
 
-	//order by distance from ball
+	//order by ball intercept time
 	match_state.north_team.sort_by(|p1, p2| p1.intercept_time.total_cmp(&p2.intercept_time));
 	match_state.south_team.sort_by(|p1, p2| p1.intercept_time.total_cmp(&p2.intercept_time));
 
@@ -114,6 +114,9 @@ fn update_match_state(
 	}
 
 	for message in possesion_reader.read(){
+		if message.entity.is_some(){
+			info!("possesion: {:?}", message);
+		}
 		match_state.possession = message.entity;
 		match_state.team_posession = message				
 			.entity
