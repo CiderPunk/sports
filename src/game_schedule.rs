@@ -8,6 +8,7 @@ impl Plugin for GameSchedulePlugin{
 			.configure_sets(FixedUpdate, (
 				GameSchedule::PreMovement, 
 				GameSchedule::Movement,
+				GameSchedule::PostMovement,
 			).chain()
 			.run_if(in_state(GameState::Playing)))
 		;

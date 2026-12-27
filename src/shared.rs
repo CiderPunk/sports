@@ -97,6 +97,8 @@ pub struct PitchConfiguration{
 	pub penalty_spot_from_goal:f32,
 	pub penalty_arc_radius:f32,
 	pub pole_radius:f32,
+	pub heatmap_width:usize,
+	pub heatmap_length:usize,
 }
 
 impl PitchConfiguration {
@@ -150,6 +152,8 @@ impl Default for PitchConfiguration{
 			penalty_arc_radius: 9.15,
     	line_width: 0.2,
 			pole_radius:0.1,
+    	heatmap_width: 12,
+    	heatmap_length: 18,
 		}
 	}
 }

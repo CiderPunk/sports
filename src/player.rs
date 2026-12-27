@@ -674,7 +674,10 @@ fn player_think_defend(
 	ai_controller:&mut AiController,
 ) {
 	let Some(index) = us.iter().position(|player| player.entity == entity)else{ return; };
-	if index == 1{
+	let Some(snapshot) = us.get(index) else{ return;};
+
+	info!("player: {} team: {:?} index: {} intercept time:{}", entity, end, index, snapshot.intercept_time);
+	if index < 2 && snapshot.intercept_time < 3.{
 		*ai_controller = AiController::MoveTo(intercept.direction);
 	}
 	else{
