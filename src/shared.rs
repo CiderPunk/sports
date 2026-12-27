@@ -30,6 +30,14 @@ pub enum ColliderType{
 }
 
 
+#[derive(Component, Default, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum PitchEnd{
+	#[default]
+	North, 
+	South, 
+}
+
+
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PitchCollisionZone(pub u32);
