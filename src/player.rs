@@ -1,8 +1,9 @@
 use bevy::prelude::*;
+use rand::distr::Map;
 use std::{f32::consts::PI, time::Duration };
 use bevy::{gltf::GltfMesh, light::NotShadowCaster, time::{Stopwatch, common_conditions::on_timer}, world_serialization::WorldInstanceReady};
 use bevy_asset_loader::prelude::*;
-use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, PitchEnd, Restitution, SoccerCollider}, team::{ PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
+use crate::{ animation_manager::AnimationManager, assets::AssetLoadState, ball::{self, AfterTouch, BALL_GROUND_LEVEL, Ball, BallAdjustMessage, BallHistory}, constants::*, game_control::{ActiveControl, MovementControl}, game_gizmos::{GameGizmoStore, GizmoColour}, game_schedule::GameSchedule, game_state::GameState, get_gltf_primative, kit::{KitConfiguration, KitGenerator}, match_state::{BallPressure, MatchState, PlayerSnapshot, PossesionMessage}, motion::{ChildPhysicalOffset, PhysicalChildren, PhysicalParent, PhysicalRotation, PhysicalTranslation, Velocity}, physics::{ColliderShape::self, CylinderTarget, EPSILON_TOLERANCE, SphereTarget}, shared::{ColliderType, PitchCollisionZone, PitchEnd, Restitution, SoccerCollider}, team::{ PlayerControlled, Team, TeamMember, TeamMembers}, think_distributor::{ThinkNext, Thinker}};
 
 const PLAYER_SPEED: f32 = 8.;
 const PLAYER_SLIDE_SPEED: f32 = 18.;
@@ -43,7 +44,6 @@ impl Plugin for PlayerPlugin{
 			.add_systems(FixedUpdate,  (stun_handler, plan_movement, (kick_event_handler, slide_event_handler, ball_control, interaction_handler) ).chain().in_set(GameSchedule::PreMovement))
 			.add_systems(FixedUpdate, (switch_active_player, player_think, player_controller_action, do_movement).chain().in_set(GameSchedule::Movement))
 			.add_systems(Update, (check_active_player).run_if(on_timer(Duration::from_secs_f32(0.2))))
-			
 			;
 	}
 }
@@ -64,8 +64,18 @@ impl Default for Player{
 	}
 }
 
-#[derive(Component)]
-pub struct Position(Vec2);
+#[derive(Component, Debug)]
+pub struct Intercept{
+	pub time:f32,
+	pub direction:Vec3,
+}
+
+impl Default for Intercept{
+	fn default() -> Self {
+		Self { time: f32::MAX, direction: Vec3::ZERO }
+	}
+}
+
 
 #[derive(Component)]
 pub struct ActiveMarker;
@@ -119,6 +129,37 @@ pub enum PlayerState {
 	Slide(Timer),
 	SlideRecover(Timer),
 }
+
+
+#[derive(Component, Debug,Clone)]
+pub struct PlayerPosition{
+	position:FormationPosition,
+	coord:Vec2,
+}
+
+#[derive(Debug,  PartialEq, Clone)]
+pub enum FormationPosition{
+	Attack, 
+	Midfield,
+	Defend, 
+	GoalKeeper,
+}
+
+
+	pub const FORMATION_THREE_THREE_FOUR:[PlayerPosition;11] = [
+		PlayerPosition{ position: FormationPosition::Attack, coord:Vec2{ x:-0.8, y:0.9}},
+		PlayerPosition{ position: FormationPosition::Attack, coord:Vec2{ x:0., y:0.9}},
+		PlayerPosition{ position: FormationPosition::Attack, coord:Vec2{ x:0.8, y:0.9 }},
+		PlayerPosition{ position: FormationPosition::Midfield, coord:Vec2{ x:-0.4, y:0.6}},
+		PlayerPosition{ position: FormationPosition::Midfield, coord:Vec2{ x:0.4, y:0.6}},
+		PlayerPosition{ position: FormationPosition::Midfield, coord:Vec2{ x:0., y:0.6}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{x:-0.75, y:0.2}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{x:0.75, y:0.2}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{ x:-0.25, y:0.2}},
+		PlayerPosition{ position: FormationPosition::Defend, coord:Vec2{x:0.25, y:0.2}},
+		PlayerPosition{ position: FormationPosition::GoalKeeper, coord:Vec2{ x:-0.8, y:0.9}},
+	];
+
 
 
 impl PlayerState{
@@ -233,24 +274,7 @@ fn spawn_players(
 	teams_query:Query<(Entity, &Team, &PitchEnd)>,
 	player_assets: Res<PlayerAssets>,
 ){
-
-	//go for a classic 4-3-3 whatever that is!
-	const POSITIONS:[Vec2;11] = [
-		Vec2{ x:-0.8, y:0.9},
-		Vec2{ x:0., y:0.9},
-		Vec2{ x:0.8, y:0.9},
-		//midifeld
-		Vec2{ x:-0.4, y:0.6},
-		Vec2{ x:0.4, y:0.6},
-		Vec2{ x:0., y:0.6},
-		//defenders
-		Vec2{ x:-0.75, y:0.2},
-		Vec2{ x:0.75, y:0.2},
-		Vec2{ x:-0.25, y:0.2},
-		Vec2{ x:0.25, y:0.2},
-		//goalie
-		Vec2{ x:0., y:0.05},
-	];
+	let formation = FORMATION_THREE_THREE_FOUR;
 
 	for (team_entity, team, end) in teams_query{
 
@@ -267,6 +291,8 @@ fn spawn_players(
 				PitchEnd::South =>(PI, 2.),
 			};
 
+			let Some(position)  = formation.get(i) else{continue;};
+
 			let id = commands.spawn((
 				(
 
@@ -278,6 +304,7 @@ fn spawn_players(
 					Thinker,
 					AiController::None,
 					PlayerState::None,
+					Intercept::default(),
 				),
 				(
 					MovementControl{ direction: Vec2::ZERO, kick_timer: Stopwatch::new(), kick:false },
@@ -297,7 +324,7 @@ fn spawn_players(
 					ColliderType::Player,
 					//Restitution(PLAYER_RESTITUTION),
 					PitchCollisionZone::ANY,
-					Position(POSITIONS[i]),
+					position.clone(),
 				)
 				
 			))
@@ -553,24 +580,28 @@ fn switch_active_player(
 	}
 }
 
-const POSITION_DISTANCE_VARIANCE:f32 = 2.5;
-const POSITION_REDUCED_SPEED_DISTANCE:f32 = 5.0;
-const POSITION_REDUCED_SPEED_FACTOR:f32 = 0.6;
+
 
 #[derive(Component, Clone, Copy, PartialEq, Debug, Default)]
 pub enum AiController{
 	#[default]
 	None,
-	Formation,
-	Intercept(Vec3),
-	Dribble,
+	MoveTo(Vec3),
+	Dribble(Vec3),
 }
 
 fn player_think(
 	match_state:Res<MatchState>,
-	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &mut AiController), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
+	players:Query<(Entity, &PitchEnd, &PhysicalTranslation, &PlayerPosition, &mut AiController, &mut Intercept), (With<Player>, With<ThinkNext>, Without<ActiveControl>)>,
 ){
-	for (entity, side, translation, mut ai_controller) in players{
+	for (entity, side, translation, position, mut ai_controller, mut intercept) in players{
+		if let Some(new_intercept) = calculate_intercept(translation.0, PLAYER_SPEED, match_state.ball_location, match_state.ball_average){
+			*intercept = new_intercept;
+		}
+		else{
+			*intercept = Intercept::default();
+		}
+
 		let (us, them) = match side{
 			PitchEnd::North => (&match_state.north_team, &match_state.south_team),
 			PitchEnd::South => (&match_state.south_team, &match_state.north_team),
@@ -580,35 +611,110 @@ fn player_think(
 			//do i have the ball???
 			if match_state.possession == Some(entity){
 				//TODO: decide pass, dribble or shoot!
+				player_think_possess(entity, &side, &position, translation.0, &intercept, &us, &them, &match_state, &mut ai_controller);
 			}
 			else{
-				//TODO: decide support, goto space, hold formation
+				player_think_offence(entity, &side, &position, translation.0, &intercept, &us, &them, &match_state, &mut ai_controller);
 			}
 		} 
 		else{
 			//TODO: decide press attack, mark players, hold formation
-			player_think_defend(entity, translation.0, &us, &them, &match_state, &mut ai_controller);
+			player_think_defend(entity, &side, &position, translation.0, &intercept, &us, &them, &match_state, &mut ai_controller);
 		}
 	}
 }
 
+fn player_think_possess(
+	entity:Entity, 
+	end:&PitchEnd,
+	position:&PlayerPosition,
+	translation:Vec3,
+	intercept:&Intercept,
+	us:&Vec<PlayerSnapshot>,
+	them:&Vec<PlayerSnapshot>,
+	match_state:&MatchState,
+	ai_controller:&mut AiController,
+) {
+
+
+	let goal = Vec3::new(0.,0.,match_state.half_width * end.to_coord_multiplier());
+	*ai_controller = AiController::Dribble(goal - translation);
+}
+
+fn player_think_offence(
+	entity:Entity, 
+	end:&PitchEnd,
+	position:&PlayerPosition,
+	translation:Vec3,
+	intercept:&Intercept,
+	us:&Vec<PlayerSnapshot>,
+	them:&Vec<PlayerSnapshot>,
+	match_state:&MatchState,
+	ai_controller:&mut AiController,
+) {
+		*ai_controller = match position.position{
+			FormationPosition::Attack | 
+			FormationPosition::Defend | 
+			FormationPosition::Midfield |
+			FormationPosition::GoalKeeper => 
+				//AiController::MoveTo(calculate_formation(translation, position.coord, &end, &match_state, false)),
+				AiController::None,
+		}
+	}
 
 fn player_think_defend(
 	entity:Entity, 
+	end:&PitchEnd,
+	position:&PlayerPosition,
 	translation:Vec3,
+	intercept:&Intercept,
 	us:&Vec<PlayerSnapshot>,
 	them:&Vec<PlayerSnapshot>,
 	match_state:&MatchState,
 	ai_controller:&mut AiController,
 ) {
 	let Some(index) = us.iter().position(|player| player.entity == entity)else{ return; };
-	if index == 1{
-		if let Some((intercept,_)) = calculate_intercept(translation, PLAYER_SPEED, match_state.ball_location, match_state.ball_velocity){
-			*ai_controller = AiController::Intercept(intercept);
+	let Some(snapshot) = us.get(index) else{ return;};
+
+	info!("player: {} team: {:?} index: {} intercept time:{}", entity, end, index, snapshot.intercept_time);
+	if index < 2 && snapshot.intercept_time < 3.{
+		*ai_controller = AiController::MoveTo(intercept.direction);
+	}
+	else{
+		*ai_controller = match position.position{
+			FormationPosition::Attack | 
+			FormationPosition::Defend | 
+			FormationPosition::Midfield |
+			FormationPosition::GoalKeeper => 
+				AiController::MoveTo(calculate_formation(translation, position.coord, &end, &match_state, false)),
 		};
 	}
-	
 }
+
+const POSITION_DISTANCE_VARIANCE:f32 = 0.5;
+
+
+fn calculate_formation(
+	translation:Vec3,
+	formation_pos:Vec2, 
+	end:&PitchEnd,
+	match_state:&MatchState,
+	attack:bool,
+)->Vec3{
+	let side_multiplier = match end{
+			PitchEnd::North => 1.,
+			PitchEnd::South => -1.,
+	};
+	let ball_loc = match_state.ball_location.z;
+	let mut position_depth = match_state.half_length + (ball_loc * side_multiplier); 
+	if attack{
+		position_depth *= 1.5;
+	}
+	position_depth = position_depth.clamp(0.2 * match_state.half_length, 1.95 * match_state.half_length);
+
+	Vec3::new(formation_pos.x * match_state.half_width,  0., ((position_depth * formation_pos.y)- match_state.half_length)* side_multiplier)
+}
+
 
 
 //calculates intercept point and time
@@ -617,38 +723,39 @@ fn calculate_intercept(
 	player_max_speed:f32,
 	ball_pos:Vec3,
 	ball_vel:Vec3,
-) ->Option<(Vec3, f32)>{
+) ->Option<Intercept>{
 	let diff = ball_pos.xz() - player_pos.xz();
 	let dist_squared = diff.length_squared();
 	let ball_vel_2d = ball_vel.xz();
 	if dist_squared < MAX_CONTROL_DISTANCE * MAX_CONTROL_DISTANCE{
-		return Some((ball_pos,0.));
+		return Some(Intercept{ time: 0., direction:ball_pos });
 	}
 	let a = ball_vel_2d.length_squared() - player_max_speed * player_max_speed;
 	let b = 2.0 * diff.dot(ball_vel_2d);
 	let c = dist_squared;
 
-	let intercept_time = if a.abs() < EPSILON_TOLERANCE{
-		if b.abs() < EPSILON_TOLERANCE{ return None; }
-		let time = -c / b;
-		if time > 0. { time } else { return None; }  
-	}
-	else{
-		let disc = b * b - 4.0 * a * c;
-		//ball moving away faster thanplayer can catch
-		if disc < 0.{ return None; }
-		let disc_sqrt = disc.sqrt();
-		let t1 = (-b - disc_sqrt) / (2. * a);
-		let t2 = (-b + disc_sqrt) / (2. * a); 
-		match (t1> 0., t2 >0.)  {
-			(true, true) => t1.min(t2),
-			(true, false) => t1,
-			(false, true) => t2,
-			(false, false) => return None,
+	let intercept_time = 
+		if a.abs() < EPSILON_TOLERANCE{
+			if b.abs() < EPSILON_TOLERANCE{ return None; }
+			let time = -c / b;
+			if time > 0. { time } else { return None; }  
 		}
-	};
+		else{
+			let disc = b * b - 4.0 * a * c;
+			//ball moving away faster thanplayer can catch
+			if disc < 0.{ return None; }
+			let disc_sqrt = disc.sqrt();
+			let t1 = (-b - disc_sqrt) / (2. * a);
+			let t2 = (-b + disc_sqrt) / (2. * a); 
+			match (t1 > 0., t2 > 0.)  {
+				(true, true) => t1.min(t2),
+				(true, false) => t1,
+				(false, true) => t2,
+				(false, false) => return None,
+			}
+		};
 	let intercept_point = ball_pos + ball_vel * intercept_time;
-	Some((intercept_point.with_y(0.), intercept_time))
+	Some(Intercept{ time: intercept_time, direction:intercept_point.with_y(0.) })
 }
 
 fn player_controller_action(
@@ -656,18 +763,17 @@ fn player_controller_action(
 ){
 	for (controller, translation, mut movement) in players{
 		match controller {
-				AiController::None => 	movement.direction = Vec2::ZERO,
-				AiController::Formation => movement.direction = Vec2::ZERO,
-				AiController::Intercept(target) => {
-					let diff = target - translation.0;
-					movement.direction = diff.xz().normalize_or_zero();
-				},
-				AiController::Dribble =>movement.direction = Vec2::ZERO, 	
+			AiController::None => 	movement.direction = Vec2::ZERO,
+			AiController::MoveTo(target) => {
+				let diff = target - translation.0;
+				movement.direction = diff.xz().normalize_or_zero();
+			},
+			AiController::Dribble(dir) => {
+				movement.direction = dir.xz().normalize_or_zero();
+				
+			},
 		}
-
 	}
-
-
 }
 
 
@@ -871,17 +977,16 @@ fn ball_control(
 		}
 	}
 
-	let compute_influence = |candidates: &[Candidate], pressure:f32| -> (Vec3, Option<Entity>, f32) {
+	let compute_influence = |candidates: &[Candidate], pressure:f32| -> (Vec3, Option<Entity>, Option<Entity>, f32) {
 		let mut active_switch:Option<Entity> = None;
 		if candidates.len() == 0{
-			return (Vec3::ZERO, None, 0.);
+			return (Vec3::ZERO, None, None, 0.);
 		}
 		//is active player in there
 		let active = candidates.iter().find(|p| { p.active });
 		//closest
 		let Some(closest) = candidates.iter().max_by(|x,y| {  x.control_factor.total_cmp(&y.control_factor) }) else{ panic!("Failed to find closest player"); };
-		//target active or failing that closest
-		
+		//switch player if closest has over a threshold control
 		if active.is_none() && closest.control_factor > 0.8{
 			active_switch = Some(closest.entity);
 		}
@@ -901,11 +1006,11 @@ fn ball_control(
 		let vel_diff = target.velocity - ball_velocity;
 		let speed_match_force = vel_diff * target.speed_match;		
 		let total_force = (speed_match_force + control_force) * combined_control  * (1.0 - pressure);
-		(total_force, active_switch, closest.control_factor)		
+		(total_force, active_switch, Some(closest.entity), closest.control_factor)		
 	};
 
-	let (north_force, north_active, north_closest_power) = compute_influence(&north, presure.south);
-	let (south_force, south_active, south_closest_power) = compute_influence(&south, presure.north);
+	let (north_force, north_active_switch, north_closest, north_closest_power) = compute_influence(&north, presure.south);
+	let (south_force, south_active_switch, south_closest, south_closest_power) = compute_influence(&south, presure.north);
 
 	gizmos.arrow(ball_translation.0, ball_translation.0 + north_force, bevy::color::palettes::css::BLUE);
 	gizmos.arrow(ball_translation.0, ball_translation.0 + south_force, bevy::color::palettes::css::RED);
@@ -914,17 +1019,20 @@ fn ball_control(
 	ball_valocity_adjust_writer.write(BallAdjustMessage { absolute:false, velocity: time.delta_secs() * (south_force + north_force), after_touch:None });
 	//update who's in possession
 	let possesor = 
-		if north_closest_power.max(south_closest_power) > 0.8{ None }
+		if north_closest_power.max(south_closest_power) < 0.8{ None }
 		else if north_closest_power == south_closest_power { None} 
-		else if  north_closest_power > south_closest_power  { north_active} else { south_active }; 
+		else if  north_closest_power > south_closest_power  { north_closest} else { south_closest }; 
+
+
+	//info!("north power: {} active:{:?}, south power: {} active: {:?}", north_closest_power, north_active, south_closest_power, south_active);
 
 	posession_writer.write(PossesionMessage{ entity:possesor });
 
-	if let Some(north_active) = north_active{
-		active_player_writer.write(ActivePlayerSwitchMessage(north_active));
+	if let Some(north_active_switch) = north_active_switch{
+		active_player_writer.write(ActivePlayerSwitchMessage(north_active_switch));
 	}
-	if let Some(south_active) = south_active{
-		active_player_writer.write(ActivePlayerSwitchMessage(south_active));
+	if let Some(south_active_switch) = south_active_switch{
+		active_player_writer.write(ActivePlayerSwitchMessage(south_active_switch));
 	}
 }
 
