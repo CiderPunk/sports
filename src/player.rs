@@ -295,7 +295,6 @@ fn spawn_players(
 
 			let id = commands.spawn((
 				(
-
 					Player{ ..default() },
 					Name::new("Player"),
 					kit,
@@ -621,6 +620,8 @@ fn player_think(
 			//TODO: decide press attack, mark players, hold formation
 			player_think_defend(entity, &side, &position, translation.0, &intercept, &us, &them, &match_state, &mut ai_controller);
 		}
+
+		//*ai_controller = AiController::None;
 	}
 }
 
