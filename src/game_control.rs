@@ -1,7 +1,7 @@
 use bevy::{prelude::*, time::Stopwatch};
 use bevy_enhanced_input::prelude::*;
 
-use crate::{game_state::GameState, team::PlayerControlled};
+use crate::{game_state::{DebugState, GameState}, team::PlayerControlled};
 
 pub struct GameControlPlugin;
 
@@ -14,6 +14,7 @@ impl Plugin for GameControlPlugin{
 			.add_observer(direction_input_stopped)
 			.add_observer(kick_started)			
 			.add_observer(kick_finished)
+			.add_observer(toggle_debug)
 			;
 	}
 }
@@ -25,6 +26,11 @@ struct MovementInput;
 #[derive(InputAction)]
 #[action_output(bool)]
 struct Kick;
+
+
+#[derive(InputAction)]
+#[action_output(bool)]
+struct DebugToggle;
 
 
 #[derive(Component, Clone)]
@@ -83,7 +89,18 @@ fn direction_input_started(
 	}
 }
 
+fn toggle_debug(
+	_:On<Start<DebugToggle>>,
+	current_state:Res<State<DebugState>>,
+	mut next_state:ResMut<NextState<DebugState>>,
+){
+	let new_state = match current_state.get() {
+			DebugState::Off => DebugState::On,
+			DebugState::On => DebugState::Off,
+	};
+	next_state.set(new_state);
 
+}
 
 fn kick_started(
 	event:On<Fire<Kick>>,
@@ -145,6 +162,11 @@ fn spawn_controls(
 				Binding(KeyCode::Space)
 				--
 				Binding(GamepadButton::South)
+			]
+			--
+			Action::<DebugToggle>::new()
+			Bindings[
+				Binding(KeyCode::F3)
 			]
 		]
 	}).id();
